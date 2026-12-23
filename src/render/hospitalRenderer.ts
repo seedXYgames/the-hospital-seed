@@ -24,7 +24,6 @@ import { HAIR, personBoxes } from './people';
 import { MAX_DYN } from './shaders';
 
 export const LAYER_BASE = 0x1, LAYER_LIVE = 0x2, LAYER_CCTV = 0x4;
-const FLAG = { x: 4.5, z: -7.5 };
 export const MASK_MAIN = LAYER_BASE | LAYER_LIVE, MASK_CCTV = LAYER_BASE | LAYER_CCTV;
 
 const FIXED_DIM = { on: [0.55, 0.55, 0.55] as RGB, off: [0.12, 0.12, 0.14] as RGB };
@@ -46,7 +45,6 @@ export class HospitalRenderer {
   private readonly cabBtns: StandardMaterial[] = [];
   private readonly patientNodes = new Map<string, { lie: TransformNode; sit: TransformNode; walk: TransformNode; floor: TransformNode; meshes: Mesh[] }>();
   private santaNode: TransformNode | null = null;
-  private readonly flag: TransformNode[] = [];
   private readonly camLeds = new Map<string, StandardMaterial>();
   private readonly avatar: TransformNode;
   private readonly hand: TransformNode;
@@ -287,22 +285,6 @@ export class HospitalRenderer {
     });
     this.precipMat.backFaceCulling = false; this.precipMat.disableDepthWrite = true;
     this.precip = this.buildPrecip(shift.weather.kind === 'rain' ? 2600 : 3200);
-    // la bandiera sul tetto, illuminata dal basso: sventola, e dal menu si vede
-    {
-      const top = floorY(FLOORS[FLOORS.length - 1]) + H + 0.42;
-      const pole = new StandardMaterial('pole', scene); pole.disableLighting = true; pole.emissiveColor = new Color3(0.45, 0.46, 0.5);
-      const pm = this.simpleBox(FLAG.x - 0.07, FLAG.x + 0.07, top, top + 7.5, FLAG.z - 0.07, FLAG.z + 0.07, pole); void pm;
-      this.simpleBox(FLAG.x - 0.12, FLAG.x + 0.12, top + 7.5, top + 7.72, FLAG.z - 0.12, FLAG.z + 0.12, pole);
-      const cols = [new Color3(0.05, 0.42, 0.2), new Color3(0.86, 0.86, 0.84), new Color3(0.72, 0.08, 0.1)];
-      for (let i = 0; i < 15; i++) {
-        const n = new TransformNode(`flag-${i}`, scene);
-        n.position.set(FLAG.x + 0.06 + i * 0.24, top + 5.2, FLAG.z);
-        const m = new StandardMaterial(`flagm-${i}`, scene); m.disableLighting = true; m.backFaceCulling = false;
-        m.emissiveColor = cols[Math.floor(i / 5)].scale(0.8);
-        const mesh = this.simpleBox(0, 0.25, 0, 2.2, -0.015, 0.015, m); mesh.parent = n;
-        this.flag.push(n);
-      }
-    }
 
     // ---- videosorveglianza
     this.cctvCam = new UniversalCamera('cctv', new Vector3(0, 2, 0), scene);
@@ -570,19 +552,6 @@ export class HospitalRenderer {
     for (const r of h.rooms) if (r.pw < MAX_PW) { const l = s.roomLevel(r.id); pw[r.pw] = l > 0 ? l * (fl[r.f] ?? 1) : l; }
     this.mat.setFloats('power', pw);
     this.mat.setFloat('time', t);
-    // la bandiera: un'onda che corre dall'asta verso la punta, più ampia in fondo
-    {
-      let x = 0, z = 0, ang = 0;
-      const wind = 1 + 0.35 * Math.sin(t * 0.37);
-      this.flag.forEach((n, i) => {
-        const a = Math.sin(t * 3.4 * wind - i * 0.55) * (0.12 + i * 0.045);
-        n.position.x = FLAG.x + 0.06 + x; n.position.z = FLAG.z + z;
-        n.rotation.y = -ang - a;
-        ang += a * 0.5;
-        x += Math.cos(ang + a) * 0.24; z += Math.sin(ang + a) * 0.24;
-        n.position.y = floorY(FLOORS[FLOORS.length - 1]) + H + 0.42 + 5.2 - i * 0.015 + Math.sin(t * 2.1 - i * 0.4) * 0.03;
-      });
-    }
 
     // porte
     for (const d of h.doors) {

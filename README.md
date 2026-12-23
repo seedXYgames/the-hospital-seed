@@ -52,7 +52,7 @@ l'angolo lettura, il pianoforte, il tavolino delle carte, l'albero. Tappeti nei 
 arancione per trovarlo al buio; di notte qualche luce si accende o si spegne da sola. Il vano scale ha gradini con la
 striscia antiscivolo, corrimano, finestre sui pianerottoli, un solo numero grande sopra la porta di ogni piano e il
 cartello «▲ 22 ▼ 21» sul pianerottolo intermedio. Fuori, la città affonda in una foschia bassa: le strade spariscono,
-restano le luci che tremolano, il mercatino di Natale e la ruota panoramica. Sul tetto sventola il tricolore.
+restano le luci che tremolano, il mercatino di Natale e la ruota panoramica.
 
 Le ali sono poi divise in stanze di larghezza diversa (qualche volta una sola, enorme). I due piani di degenza non
 hanno mai la stessa forma. Le stanze sono arredate sul modello di un reparto vero: letti articolati con le sponde e la
