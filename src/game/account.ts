@@ -6,7 +6,7 @@ export interface Account {
 }
 
 export interface SeedXYApi {
-  loginWithGoogle(): Promise<void>;
+  /** Apre il pannello: accesso con Google o GitHub, oppure l'account. */
   togglePanel(open?: boolean): void;
   /** Porta nell'account i progressi appena salvati nel browser. */
   syncLocalProgress(): Promise<void>;

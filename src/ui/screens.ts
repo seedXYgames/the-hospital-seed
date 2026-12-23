@@ -649,7 +649,7 @@ export class Screens {
     if (seedxy) {
       const b = el('button', 'tds-btn tds-btn-quiet tds-profile-account', t(lang, account ? 'profile.account' : 'profile.signIn'));
       b.type = 'button'; b.dataset.nav = '';
-      b.addEventListener('click', () => { if (account) seedxy.togglePanel(true); else void seedxy.loginWithGoogle(); });
+      b.addEventListener('click', () => seedxy.togglePanel(true));
       id.appendChild(b);
     }
     const done = el('div', 'tds-profile-progress');
