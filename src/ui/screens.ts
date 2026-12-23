@@ -17,6 +17,15 @@ export function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls?: string, 
   return e;
 }
 
+/** Logo dello studio (public/seedxy.svg). */
+function studioLogo(cls: string): HTMLImageElement {
+  const img = el('img', `tds-studio-logo ${cls}`);
+  img.src = './seedxy.svg';
+  img.alt = 'SeedXY Games';
+  img.draggable = false;
+  return img;
+}
+
 /** Associa una chiave i18n al testo dell'elemento; `applyI18n` lo aggiorna al cambio lingua. */
 export function i18n<T extends HTMLElement>(e: T, key: string, params?: Record<string, string | number>): T {
   e.dataset.i18n = key;
@@ -323,7 +332,7 @@ export class Screens {
     this.loadBar = el('div', 'tds-load-bar');
     track.appendChild(this.loadBar);
     this.loadLabel = el('p', 'tds-load-label');
-    p.append(title, track, this.loadLabel);
+    p.append(studioLogo('tds-studio-loading'), title, track, this.loadLabel);
     return p;
   }
 
@@ -352,7 +361,13 @@ export class Screens {
     exit.type = 'button';
     exit.dataset.nav = '';
     nav.append(start, goals, settings, exit);
-    inner.append(title, nav);
+    const studio = el('a', 'tds-studio-link');
+    studio.href = 'https://seedxygames.github.io/';
+    studio.target = '_blank';
+    studio.rel = 'noopener';
+    studio.dataset.nav = '';
+    studio.appendChild(studioLogo('tds-studio-menu'));
+    inner.append(title, nav, studio);
     // un browser chiude solo le schede aperte da uno script: altrimenti resta uno schermo nero di congedo
     const bye = el('div', 'tds-exit');
     bye.hidden = true;
@@ -841,7 +856,7 @@ export class Screens {
     const back = i18n(el('button', 'tds-btn tds-btn-primary tds-summary-back'), 'summary.toMenu');
     back.type = 'button'; back.dataset.nav = ''; back.dataset.autofocus = '';
     back.addEventListener('click', () => this.host.callbacks.onBackToMenu());
-    body.appendChild(back);
+    body.append(back, studioLogo('tds-studio-summary'));
     applyI18n(body, lang);
   }
 }
