@@ -480,7 +480,7 @@ function quadMatrix(w: number, h: number, d: { x: number; y: number }[]): string
 function menuFrame(v: View, dt: number): void {
   menuAngle += dt * 0.03;
   const sw = Math.sin(menuAngle);
-  // il tetto con la bandiera in primo piano, la città nella foschia laggiù
+  // il tetto in primo piano, la città nella foschia laggiù
   v.camera.position.set(-9 + sw * 2, 16.5 + Math.sin(menuAngle * 0.7) * 0.8, -19 + sw * 1.5);
   v.camera.setTarget(new Vector3(11, 6, 6));
   v.r.sync(dt, v.camera.position, v.camera.getDirection(Vector3.Forward()), settings.gfx.brightness);
