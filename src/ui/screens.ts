@@ -2,7 +2,7 @@
 // e piccoli strumenti DOM condivisi dall'interfaccia. Nessun accesso al DOM a livello di modulo.
 import type { ScreenId, SummaryView, UiCallbacks } from '../core/api';
 import { ACHIEVEMENTS, favouriteSeed, loadProgress, rankOf } from '../game/achievements';
-import { currentAccount } from '../game/account';
+import { currentAccount, GUEST_NAME } from '../game/account';
 import type { GraphicsSettings, Lang, Settings } from '../core/contracts';
 import { parseSeed, randomSeed, seedFromUrl } from '../core/seed';
 import { GAME_TITLE, t } from '../i18n/strings';
@@ -631,6 +631,8 @@ export class Screens {
     this.achBody = el('div', 'tds-ach-body');
     panel.append(back, i18n(el('h2', 'tds-h2'), 'profile.title'), this.achBody);
     p.appendChild(panel);
+    // accesso, uscita o progressi arrivati dal cloud mentre il profilo è aperto
+    window.addEventListener('seedxy:state-changed', () => { if (this.active === 'achievements') this.renderAchievements(); });
     return p;
   }
 
@@ -638,6 +640,7 @@ export class Screens {
     const lang = this.host.lang();
     const prog = loadProgress();
     const account = currentAccount();
+    const name = account?.name ?? GUEST_NAME;
     const body = this.achBody;
     body.textContent = '';
     const got = ACHIEVEMENTS.filter((a) => prog.unlocked[a.id]).length;
@@ -647,15 +650,23 @@ export class Screens {
     const head = el('div', 'tds-profile-head');
     const who = el('div', 'tds-profile-who');
     who.append(
-      el('div', 'tds-profile-avatar', account.name.slice(0, 1).toUpperCase()),
+      el('div', 'tds-profile-avatar', name.slice(0, 1).toUpperCase()),
       el('div', 'tds-profile-id'),
     );
     const id = who.lastElementChild as HTMLElement;
     id.append(
-      el('div', 'tds-profile-username', account.name),
+      el('div', 'tds-profile-username', name),
       el('div', 'tds-profile-rank', t(lang, `profile.rank.${rankOf(prog)}`)),
-      el('div', 'tds-profile-note', t(lang, 'profile.localNote')),
+      el('div', 'tds-profile-note', t(lang, account ? 'profile.accountNote' : 'profile.localNote')),
     );
+    // presente solo se lo script dell'account condiviso si è caricato
+    const seedxy = window.SeedXY;
+    if (seedxy) {
+      const b = el('button', 'tds-btn tds-btn-quiet tds-profile-account', t(lang, account ? 'profile.account' : 'profile.signIn'));
+      b.type = 'button'; b.dataset.nav = '';
+      b.addEventListener('click', () => seedxy.togglePanel(true));
+      id.appendChild(b);
+    }
     const done = el('div', 'tds-profile-progress');
     done.append(
       el('div', 'tds-profile-big', String(got)),

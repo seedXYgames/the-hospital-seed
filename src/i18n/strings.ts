@@ -15,7 +15,10 @@ const it: Record<string, string> = {
 
   'profile.title': 'Profilo',
   'profile.back': '← Menu',
-  'profile.localNote': 'Account in arrivo: per ora i progressi restano in questo browser.',
+  'profile.localNote': 'I progressi sono solo in questo browser.',
+  'profile.accountNote': 'I progressi seguono il tuo account SeedXY.',
+  'profile.signIn': 'Accedi e salva i progressi',
+  'profile.account': 'Account',
   'profile.career': 'Carriera',
   'profile.field': 'In corsia',
   'profile.unlocked': 'Obiettivi sbloccati ({n})',
@@ -190,7 +193,10 @@ const en: Record<string, string> = {
 
   'profile.title': 'Profile',
   'profile.back': '← Menu',
-  'profile.localNote': 'Accounts are coming: for now your progress stays in this browser.',
+  'profile.localNote': 'Your progress is only in this browser.',
+  'profile.accountNote': 'Your progress follows your SeedXY account.',
+  'profile.signIn': 'Sign in and save progress',
+  'profile.account': 'Account',
   'profile.career': 'Career',
   'profile.field': 'On the wards',
   'profile.unlocked': 'Achievements unlocked ({n})',

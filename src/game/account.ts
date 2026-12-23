@@ -1,19 +1,27 @@
-// L'account del giocatore SeedXY.
+// L'account del giocatore SeedXY. Accesso e salvataggio online stanno in uno script unico per tutti
+// i giochi (https://seedxygames.github.io/seedxy-auth.js), caricato da index.html.
 export interface Account {
   name: string;
-  login?: string;
   avatar?: string;
 }
 
-export function currentAccount(): Account {
+export interface SeedXYApi {
+  /** Apre il pannello: accesso con Google o GitHub, oppure l'account. */
+  togglePanel(open?: boolean): void;
+  /** Porta nell'account i progressi appena salvati nel browser. */
+  syncLocalProgress(): Promise<void>;
+}
+
+declare global {
+  interface Window { SeedXY?: SeedXYApi }
+}
+
+/** Nome mostrato a chi gioca senza account. */
+export const GUEST_NAME = 'Guardiano';
+
+export function currentAccount(): Account | null {
   try {
-    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem('seedxy.user') : null;
-    if (raw) {
-      const u = JSON.parse(raw);
-      if (u && (u.name || u.login)) {
-        return { name: u.name || u.login, login: u.login, avatar: u.avatar };
-      }
-    }
-  } catch {}
-  return { name: 'Guardiano' };
+    const u = JSON.parse(localStorage.getItem('seedxy.user') ?? 'null');
+    return u?.name ? { name: u.name, avatar: u.avatar } : null;
+  } catch { return null; }
 }

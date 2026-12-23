@@ -52,9 +52,7 @@ export function loadProgress(storage: Storage | null = store()): Progress {
 export function saveProgress(p: Progress, storage: Storage | null = store()): void {
   try {
     storage?.setItem(KEY, JSON.stringify(p));
-    if (typeof window !== 'undefined' && (window as any).SeedXY?.syncLocalProgress) {
-      (window as any).SeedXY.syncLocalProgress().catch(() => {});
-    }
+    if (typeof window !== 'undefined') window.SeedXY?.syncLocalProgress().catch(() => {});
   } catch { /* memoria del browser non disponibile */ }
 }
 
