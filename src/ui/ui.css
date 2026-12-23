@@ -297,6 +297,14 @@
 .tds-load-bar { height: 100%; background: var(--ink); transform: scaleX(0); transform-origin: left center; transition: transform 0.25s ease; }
 .tds-load-label { min-height: 1.4em; margin-top: -14px; font-size: 12px; letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-faint); }
 
+/* logo dello studio */
+.tds-studio-logo { display: block; width: auto; }
+.tds-studio-loading { height: 64px; }
+.tds-studio-menu { height: 46px; }
+.tds-studio-summary { height: 40px; margin-top: 40px; opacity: 0.8; }
+.tds-studio-link { display: inline-block; margin-top: clamp(28px, 6vh, 64px); opacity: 0.8; pointer-events: auto; transition: opacity 0.15s ease; }
+.tds-studio-link:hover, .tds-studio-link:focus-visible { opacity: 1; }
+
 /* menu */
 .tds-menu {
   background:

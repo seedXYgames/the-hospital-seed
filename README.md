@@ -1,5 +1,7 @@
 # THE HOSPITAL SEED
 
+<a href="https://seedxygames.github.io/"><img src="https://seedxygames.github.io/assets/images/seedxy-card.png" alt="SeedXY Games" width="360"></a>
+
 Horror procedurale in prima persona per browser desktop, gemello di *The Dark Seed*. È la vigilia di Natale:
 Walter, il guardiano notturno dell'Ospedale San Nicola, non può fare il turno e ti chiede di sostituirlo.
 Dalle 22:00 alle 06:00 il reparto dei piani 20, 21 e 22 è tuo: non c'è nessun altro, solo tu e i pazienti. Un seed (0–1.000.000) decide pazienti, storie, meteo, incarichi
@@ -52,7 +54,7 @@ l'angolo lettura, il pianoforte, il tavolino delle carte, l'albero. Tappeti nei 
 arancione per trovarlo al buio; di notte qualche luce si accende o si spegne da sola. Il vano scale ha gradini con la
 striscia antiscivolo, corrimano, finestre sui pianerottoli, un solo numero grande sopra la porta di ogni piano e il
 cartello «▲ 22 ▼ 21» sul pianerottolo intermedio. Fuori, la città affonda in una foschia bassa: le strade spariscono,
-restano le luci che tremolano, il mercatino di Natale e la ruota panoramica. Sul tetto sventola il tricolore.
+restano le luci che tremolano, il mercatino di Natale e la ruota panoramica.
 
 Le ali sono poi divise in stanze di larghezza diversa (qualche volta una sola, enorme). I due piani di degenza non
 hanno mai la stessa forma. Le stanze sono arredate sul modello di un reparto vero: letti articolati con le sponde e la
