@@ -8,7 +8,7 @@ import { StandardMaterial } from '@babylonjs/core/Materials/standardMaterial';
 import { RawTexture } from '@babylonjs/core/Materials/Textures/rawTexture';
 import { RenderTargetTexture } from '@babylonjs/core/Materials/Textures/renderTargetTexture';
 import { Color3, Color4 } from '@babylonjs/core/Maths/math.color';
-import { Vector3, Vector4 } from '@babylonjs/core/Maths/math.vector';
+import { Matrix, Vector3, Vector4 } from '@babylonjs/core/Maths/math.vector';
 import { Mesh } from '@babylonjs/core/Meshes/mesh';
 import { VertexData } from '@babylonjs/core/Meshes/mesh.vertexData';
 import { TransformNode } from '@babylonjs/core/Meshes/transformNode';
@@ -19,13 +19,18 @@ import { Rng } from '../core/rng';
 import type { Shift } from '../game/shift';
 import { COL, MAX_PW, PWR_ALWAYS, PWR_MAIN, box, cbox, powerOfFloor, shade, type Box, type Lamp, type PowerIdx, type RGB } from '../world/geom';
 import { BX0, CEIL, ELEV, FLOORS, H, doorPoint, floorY, type Cam, type Obj, type Sign } from '../world/hospital';
-import { Baker, addBox, addRound, isFloor, addCyl, bakeAt, emptyArrays, type MeshArrays } from './bake';
+import { Baker, addBox, addDisc, addRound, addSoft, bookRow, isFloor, addCyl, bakeAt, emptyArrays, type MeshArrays } from './bake';
+import { Furniture } from './furniture';
+import { realAssets } from './realAssets';
+import { FilmLook } from './film';
+import type { GraphicsSettings } from '../core/contracts';
 import { HAIR, personBoxes } from './people';
 import { MAX_DYN, MAX_REF } from './shaders';
 
 export const LAYER_BASE = 0x1, LAYER_LIVE = 0x2, LAYER_CCTV = 0x4;
 export const MASK_MAIN = LAYER_BASE | LAYER_LIVE, MASK_CCTV = LAYER_BASE | LAYER_CCTV;
 
+const UNIFORMS = ['world', 'viewProjection', 'power', 'camPos', 'spotPos', 'spotDir', 'torchMat', 'dlPos', 'dlCol', 'refPos', 'refCol', 'refBox', 'fogColor', 'fogDensity', 'exposure', 'irLight', 'time'];
 const FIXED_DIM = { on: [0.55, 0.55, 0.55] as RGB, off: [0.12, 0.12, 0.14] as RGB };
 
 interface Bulb { mat: StandardMaterial; col: Color3; phase: number; p: PowerIdx; speed: number }
@@ -68,6 +73,15 @@ export class HospitalRenderer {
   private deskT = 0;
   private time = 0;
   private cctvState = { ir: 0, noSignal: 0, glitch: 0 };
+  private readonly furniture: Furniture;
+  private readonly mats: ShaderMaterial[];
+  private readonly torchCam: UniversalCamera;
+  private readonly torchRtt: RenderTargetTexture;
+  private readonly depthMat: ShaderMaterial;
+  private readonly dust: Mesh;
+  private readonly dustMat: ShaderMaterial;
+  private readonly film: FilmLook;
+  private quality: GraphicsSettings['quality'] = 'high';
   private readonly dyn = new Float32Array(MAX_DYN * 4);
   private readonly dynC = new Float32Array(MAX_DYN * 4);
 
@@ -84,8 +98,10 @@ export class HospitalRenderer {
     }
     this.mat = new ShaderMaterial('ths', scene, { vertex: 'ths', fragment: 'ths' }, {
       attributes: ['position', 'normal', 'color', 'bakeOn', 'bakeOff', 'pidx', 'matId'],
-      uniforms: ['world', 'viewProjection', 'power', 'camPos', 'spotPos', 'spotDir', 'dlPos', 'dlCol', 'refPos', 'refCol', 'refBox', 'fogColor', 'fogDensity', 'exposure', 'irLight', 'time'],
+      uniforms: UNIFORMS, samplers: ['surf', 'surfN', 'torchDepth'],
     });
+    const assets = realAssets();
+    this.mat.setTexture('surf', assets.surf); this.mat.setTexture('surfN', assets.surfN);
     this.mat.backFaceCulling = false;
     mainCam.layerMask = MASK_MAIN;
 
@@ -97,8 +113,14 @@ export class HospitalRenderer {
       if (!m) { m = emptyArrays(); chunks.set(k, m); }
       return m;
     };
-    for (const b of h.boxes) addBox(chunkOf(b), b, this.baker);
-    for (const c of h.cyls) addCyl(chunkOf(c), c, this.baker);
+    for (const b of h.boxes) {
+      if (b.ghost) continue;
+      if (b.disc) addDisc(chunkOf(b), b, this.baker);
+      else if (b.books) for (const q of bookRow(b)) addBox(chunkOf(b), q, this.baker);
+      else if (b.soft && !b.emit) addSoft(chunkOf(b), b, this.baker, b.soft);
+      else addBox(chunkOf(b), b, this.baker);
+    }
+    for (const c of h.cyls) if (!c.ghost) addCyl(chunkOf(c), c, this.baker);
     // cornici delle finestre e alberi di Natale
     for (const w of h.windows) for (const b of windowFrame(w)) addBox(chunkOf(b), b, this.baker);
     const rng = new Rng(`render/${shift.seed}`);
@@ -106,6 +128,8 @@ export class HospitalRenderer {
     for (const g of h.garlands) this.buildGarland(chunkOf({ y0: g.pts[0].y - 2, zone: `${g.f}:corr` }), g.f, g.pts, rng);
     for (const c of h.cams) this.buildCamModel(c, chunkOf({ y0: c.y - 2.5, zone: `${c.f}:corr` }));
     for (const [k, m] of chunks) this.meshes.push(this.toMesh(`static-${k}`, m));
+    this.furniture = new Furniture(scene, assets, h.props, this.baker, UNIFORMS);
+    this.mats = [this.mat, ...this.furniture.mats];
 
     // ---- porte delle stanze
     for (const d of h.doors) {
@@ -119,12 +143,24 @@ export class HospitalRenderer {
       const col = d.locked ? COL.doorWood : COL.door;
       addBox(m, box(0.02, w - 0.02, 0, 2.12, -0.025, 0.025, col, 'x', powerOfFloor(d.f)), null, lit);
       addBox(m, box(w - 0.18, w - 0.1, 1.0, 1.06, -0.07, 0.07, COL.metal, 'x', powerOfFloor(d.f)), null, lit);
-      addBox(m, box(w * 0.3, w * 0.7, 1.4, 1.85, -0.03, 0.03, shade(col, 1.15), 'x', powerOfFloor(d.f)), null, lit);
+      // oblò con la cornice, piastra paracolpi in basso
+      addBox(m, box(w * 0.3, w * 0.7, 1.4, 1.85, -0.031, 0.031, COL.metal, 'x', powerOfFloor(d.f)), null, lit);
+      addBox(m, box(w * 0.3 + 0.025, w * 0.7 - 0.025, 1.425, 1.825, -0.033, 0.033, [0.16, 0.2, 0.22], 'x', powerOfFloor(d.f), { mat: 9 }), null, lit);
+      addBox(m, box(0.03, w - 0.03, 0.02, 0.3, -0.028, 0.028, COL.metal, 'x', powerOfFloor(d.f)), null, lit);
       if (d.wreath) {
         // la ghirlanda è appesa all'anta, sul lato del corridoio: si muove con la porta
         const zs = (d.axis === 'x' ? -d.side : d.side) * 0.06;
-        addCyl(m, { x: w / 2, z: zs, y0: 1.5, y1: 1.58, r0: 0.18, r1: 0.18, seg: 10, c: COL.pine, zone: 'x', p: powerOfFloor(d.f) }, null, lit);
-        addBox(m, cbox(w / 2, zs, 1.38, 0.09, 0.04, 0.12, COL.red, 'x', powerOfFloor(d.f)), null, lit);
+        const wr = new Rng(`wreath/${d.id}`), pw = powerOfFloor(d.f);
+        for (let k = 0; k < 520; k++) {
+          const a = wr.next() * 6.283, q = wr.next() * 6.283, l = 0.05 + 0.035 * wr.next(), g = 0.7 + wr.next() * 1.1, dx = Math.cos(a) * Math.cos(q) - Math.sin(a) * 0.5, dy = Math.sin(a) * Math.cos(q) + Math.cos(a) * 0.5, dz = Math.sin(q);
+          const x = w / 2 + Math.cos(a) * 0.15, y = 1.56 + Math.sin(a) * 0.15, b0 = m.pos.length / 3;
+          for (const [e, o, dk] of [[0, 0.006, 0.5], [0, -0.006, 0.5], [l, 0, 1.3]]) {
+            m.pos.push(x + dx * e - dy * o, y + dy * e + dx * o, zs + dz * e * 0.7); m.nrm.push(dx, dy, dz); m.col.push(COL.pine[0] * g * dk, COL.pine[1] * g * dk, COL.pine[2] * g * dk, 1);
+            m.pidx.push(pw); m.mat.push(0); m.on.push(...lit.on); m.off.push(...lit.off);
+          }
+          m.idx.push(b0, b0 + 1, b0 + 2);
+        }
+        for (const [bx, by, bw, bh] of [[-0.05, 1.4, 0.09, 0.055], [0.05, 1.4, 0.09, 0.055], [0, 1.4, 0.035, 0.045], [-0.03, 1.33, 0.035, 0.11], [0.03, 1.33, 0.035, 0.11]]) addSoft(m, cbox(w / 2 + bx, zs * 1.5, by - bh / 2, bw, 0.03, bh, COL.red, 'x', pw), null, 0.02, lit);
       }
       const mesh = this.toMesh(`doorleaf-${d.id}`, m);
       mesh.parent = node;
@@ -314,6 +350,28 @@ export class HospitalRenderer {
     const scr = this.plane('deskScreen', con.x, 1.06, con.z - 0.094, 0, 1, 0.54, 0.42);
     scr.material = this.monitorMat;
     for (const m of scene.meshes) if (m !== scr && m.layerMask & LAYER_CCTV) this.rtt.renderList.push(m);
+
+    // ---- ombre della torcia: le distanze viste dalla lampada, che sta più in basso e a destra dell'occhio
+    this.torchCam = new UniversalCamera('torchCam', new Vector3(0, 0, 0), scene);
+    this.torchCam.inputs.clear(); this.torchCam.minZ = 0.08; this.torchCam.maxZ = 40; this.torchCam.fov = 1.12; this.torchCam.layerMask = MASK_MAIN;
+    this.torchRtt = new RenderTargetTexture('torchDepth', 1024, scene, { generateMipMaps: false, type: Constants.TEXTURETYPE_HALF_FLOAT, samplingMode: Constants.TEXTURE_NEAREST_SAMPLINGMODE });
+    this.torchRtt.activeCamera = this.torchCam; this.torchRtt.clearColor = new Color4(500, 0, 0, 1);
+    this.torchRtt.wrapU = this.torchRtt.wrapV = Constants.TEXTURE_CLAMP_ADDRESSMODE;
+    this.depthMat = new ShaderMaterial('torchDepthMat', scene, { vertex: 'thsDepth', fragment: 'thsDepth' }, { attributes: ['position'], uniforms: ['world', 'viewProjection', 'eye'] });
+    this.depthMat.backFaceCulling = false;
+    const casters = scene.meshes.filter((m) => m.material && (this.mats as unknown[]).includes(m.material) && m.name !== 'static-out' && m !== avMesh);
+    this.torchRtt.renderList = casters;
+    this.torchRtt.setMaterialForRendering(casters, this.depthMat);
+    for (const m of this.mats) { m.setTexture('torchDepth', this.torchRtt); m.setMatrix('torchMat', Matrix.Identity()); }
+    scene.customRenderTargets.push(this.torchRtt);
+
+    // ---- pulviscolo
+    this.dustMat = new ShaderMaterial('dust', scene, { vertex: 'thsDust', fragment: 'thsDust' }, {
+      attributes: ['position', 'uv'], uniforms: ['viewProjection', 'camPos', 'camRight', 'camUp', 'spotPos', 'spotDir', 'time', 'room'], needAlphaBlending: true,
+    });
+    this.dustMat.backFaceCulling = false; this.dustMat.disableDepthWrite = true; this.dustMat.alphaMode = Constants.ALPHA_ADD;
+    this.dust = this.buildPrecip(1400, 'dust'); this.dust.material = this.dustMat; this.dust.layerMask = LAYER_LIVE;
+    this.film = new FilmLook(mainCam);
   }
 
   // ------------------------------------------------------------ costruzione
@@ -403,10 +461,26 @@ export class HospitalRenderer {
     const s = t.h / 3.6;
     addCyl(m, { x: t.x, z: t.z, y0: t.y, y1: t.y + 0.5 * s, r0: 0.12 * s, r1: 0.1 * s, seg: 6, c: COL.woodDark, zone: t.zone, p }, this.baker);
     if (t.zone !== 'out') addCyl(m, { x: t.x, z: t.z, y0: t.y, y1: t.y + 0.35, r0: 0.35, r1: 0.3, seg: 8, c: COL.red, zone: t.zone, p }, this.baker);
-    const tiers = 4;
-    for (let k = 0; k < tiers; k++) {
-      const y0 = t.y + (0.4 + k * 0.72) * s, y1 = y0 + 1.15 * s, r = (1.25 - k * 0.27) * s;
-      addCyl(m, { x: t.x, z: t.z, y0, y1, r0: r, r1: 0.05, seg: 9, c: shade(COL.pine, 1 + k * 0.08), zone: t.zone, p }, this.baker);
+    // rami veri: ognuno è un'asta che si incurva, con due file di aghi. Più fitti e lunghi in basso
+    const lit = { on: [0, 0, 0] as RGB, off: [0, 0, 0] as RGB }, N = t.zone === 'out' ? 260 : 330;
+    for (let k = 0; k < N; k++) {
+      const u = (k + rng.next()) / N, y = t.y + (0.5 + Math.pow(u, 0.85) * 2.75) * s, a = k * 2.39996 + rng.next() * 0.5;
+      const R = (1.28 * (1 - (y - t.y) / s / 3.5) + 0.06) * s * (0.8 + rng.next() * 0.3), cx = Math.cos(a), cz = Math.sin(a);
+      this.baker.light(t.zone, t.x + cx * R * 0.8, y, t.z + cz * R * 0.8, cx * 0.8, 0.6, cz * 0.8, lit);
+      const seg = 24, g = 1.1 + rng.next() * 0.9, col: RGB = [COL.pine[0] * g * 1.25, COL.pine[1] * g, COL.pine[2] * g], wid = (0.075 + 0.035 * rng.next()) * s;
+      const P = (f: number): [number, number, number] => [t.x + cx * R * f, y + (0.1 * f - 0.36 * f * f) * R, t.z + cz * R * f];
+      const vert = (q: [number, number, number], dark: number, ny: number) => {
+        m.pos.push(...q); const nl = Math.hypot(cx * 0.6, ny, cz * 0.6); m.nrm.push((cx * 0.6) / nl, ny / nl, (cz * 0.6) / nl);
+        m.col.push(col[0] * dark, col[1] * dark, col[2] * dark, 1); m.pidx.push(p); m.mat.push(0); m.on.push(...lit.on); m.off.push(...lit.off);
+      };
+      for (let e = 0; e < seg; e++) {
+        const f0 = 0.12 + (0.88 * e) / seg, f1 = f0 + 0.024, q0 = P(f0), q1 = P(f1), w = wid * (1.15 - f0 * 0.75), dk = 0.35 + 0.75 * f0;
+        for (const sd of [-1, 1]) {
+          const b0 = m.pos.length / 3, tip: [number, number, number] = [q1[0] + cx * w * 0.7 - cz * sd * w, q1[1] - w * 0.25 + (rng.next() - 0.3) * w * 0.7, q1[2] + cz * w * 0.7 + cx * sd * w];
+          vert(q0, dk * 0.7, 0.7); vert(q1, dk * 0.8, 0.8); vert(tip, dk * 1.35, 0.6);
+          m.idx.push(b0, b0 + 1, b0 + 2);
+        }
+      }
     }
     // stella
     addBox(m, cbox(t.x, t.z, t.y + 3.35 * s, 0.24 * s, 0.06 * s, 0.24 * s, COL.gold, t.zone, p, { emit: 1 }), null);
@@ -420,7 +494,7 @@ export class HospitalRenderer {
       const r = (1.25 * (1 - u * 0.92)) * s;
       const bx = t.x + Math.cos(a) * r, bz = t.z + Math.sin(a) * r;
       const sz = 0.045 * Math.max(1, s * 0.6);
-      addBox(groups[i % 4], box(bx - sz, bx + sz, y - sz, y + sz, bz - sz, bz + sz, [1, 1, 1], 'x', p), null, FIXED_DIM);
+      bulb(groups[i % 4], bx, y, bz, sz * 0.45);
     }
     groups.forEach((g, k) => this.bulbMesh(`tree-${t.x}-${k}`, g, cols[k], p, k * 1.7, 1.3));
   }
@@ -444,13 +518,21 @@ export class HospitalRenderer {
       for (let k = 0; k < steps; k++) {
         const t = k / steps;
         const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t - Math.sin(t * Math.PI) * 0.06, z = a.z + (b.z - a.z) * t;
-        addBox(m, box(x - 0.09, x + 0.09, y - 0.06, y + 0.06, z - 0.06, z + 0.06, k % 2 ? COL.pine : shade(COL.pine, 1.3), `${f}:corr`, p), null, { on: [0.6, 0.62, 0.55], off: [0.08, 0.08, 0.1] });
+        // festone: ciuffi di aghi tutt'attorno al filo
+        for (let e = 0; e < 26; e++) {
+          const d = [rng.next() - 0.5, rng.next() - 0.5, rng.next() - 0.5], l = Math.hypot(d[0], d[1], d[2]) || 1, r = 0.075 + 0.05 * rng.next(), j = rng.next() - 0.5;
+          const ox = x + (b.x - a.x) * (j / steps), oz = z + (b.z - a.z) * (j / steps), n = [d[0] / l, d[1] / l, d[2] / l], g = 0.7 + rng.next() * 0.9, b0 = m.pos.length / 3;
+          for (const [q, w, dk] of [[0, 0.011, 0.5], [0, -0.011, 0.5], [r, 0, 1.3]]) {
+            m.pos.push(ox + n[0] * q + n[2] * w, y + n[1] * q + w, oz + n[2] * q - n[0] * w); m.nrm.push(n[0], n[1], n[2]);
+            m.col.push(COL.pine[0] * g * dk, COL.pine[1] * g * dk, COL.pine[2] * g * dk, 1); m.pidx.push(p); m.mat.push(0); m.on.push(0.62, 0.64, 0.56); m.off.push(0.08, 0.08, 0.1);
+          }
+          m.idx.push(b0, b0 + 1, b0 + 2);
+        }
         if (k % 2 === 0) {
           const g = groups[(i + k) % 4];
-          addBox(g, box(x - 0.03, x + 0.03, y - 0.1, y - 0.04, z - 0.03, z + 0.03, [1, 1, 1], 'x', p), null, FIXED_DIM);
+          bulb(g, x, y - 0.075, z, 0.02);
         }
       }
-      void rng;
     }
     groups.forEach((g, k) => this.bulbMesh(`garl-${f}-${pts[0].x}-${pts[0].z}-${k}`, g, cols[k], p, k * 0.9 + pts[0].z, 0.8));
   }
@@ -460,9 +542,7 @@ export class HospitalRenderer {
     const dir = new Vector3(c.tx - c.x, c.ty - c.y, c.tz - c.z).normalize();
     const zone = c.label.en.startsWith('Outside') ? 'out' : `${c.f}:corr`;
     const p = PWR_ALWAYS;
-    addBox(m, box(c.x - 0.06, c.x + 0.06, c.y + 0.05, c.y + 0.2, c.z - 0.06, c.z + 0.06, COL.dark, zone, p), null, FIXED_DIM);
-    const hx = c.x + dir.x * 0.08, hz = c.z + dir.z * 0.08;
-    addBox(m, box(hx - 0.07, hx + 0.07, c.y - 0.04, c.y + 0.06, hz - 0.07, hz + 0.07, [0.85, 0.85, 0.82], zone, p), null, FIXED_DIM);
+    this.shift.h.props.push({ m: 'security_camera_01', x: c.x + dir.x * 0.04, y: c.y - 0.06, z: c.z + dir.z * 0.04, nx: dir.x, nz: dir.z, w: 0.12, h: 0, d: 0, zone, p });
     const led = this.emissive(`camled-${c.id}`, new Color3(1, 0.1, 0.1));
     const lx = c.x + dir.x * 0.17, lz = c.z + dir.z * 0.17;
     this.simpleBox(lx - 0.012, lx + 0.012, c.y - 0.03, c.y - 0.006, lz - 0.012, lz + 0.012, led);
@@ -478,7 +558,7 @@ export class HospitalRenderer {
     const X0 = ELEV.x0 + 0.15, X1 = ELEV.x1 - 0.15, Z0 = -4.45, Z1 = -1.62;
     const steel: RGB = [0.7, 0.72, 0.74], wood: RGB = [0.55, 0.42, 0.3];
     const add = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, c: RGB, extra: Partial<Box> = {}) => addBox(m, box(x0, x1, y0, y1, z0, z1, c, 'cab', PWR_MAIN, { tess: 0.5, ...extra }), cb);
-    add(X0, X1, -0.15, 0, Z0, Z1, [0.3, 0.3, 0.32]);
+    add(X0, X1, -0.15, 0, Z0, Z1, [0.36, 0.36, 0.38], { mat: 12 });
     add(X0, X1, 2.35, 2.45, Z0, Z1, steel);
     add(X0, X0 + 0.04, 0, 2.35, Z0, Z1, wood);
     add(X1 - 0.04, X1, 0, 2.35, Z0, Z1, wood);
@@ -543,16 +623,16 @@ export class HospitalRenderer {
     });
   }
 
-  private buildPrecip(n: number): Mesh {
+  private buildPrecip(n: number, name = 'precip'): Mesh {
     const pos: number[] = [], uv: number[] = [], idx: number[] = [];
-    const r = new Rng(`precip/${this.shift.seed}`);
+    const r = new Rng(`${name}/${this.shift.seed}`);
     for (let i = 0; i < n; i++) {
       const x = r.range(-18, 18), y = r.range(-9, 9), z = r.range(-18, 18);
       const b = pos.length / 3;
       for (const [u, v] of [[0, 0], [1, 0], [1, 1], [0, 1]]) { pos.push(x, y, z); uv.push(u, v); }
       idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
     }
-    const mesh = new Mesh('precip', this.scene);
+    const mesh = new Mesh(name, this.scene);
     const vd = new VertexData(); vd.positions = pos; vd.uvs = uv; vd.indices = idx; vd.applyToMesh(mesh, false);
     mesh.material = this.precipMat; mesh.isPickable = false; mesh.alwaysSelectAsActiveMesh = true;
     mesh.renderingGroupId = 0;
@@ -577,8 +657,8 @@ export class HospitalRenderer {
     FLOORS.forEach((f, k) => { const l = s.lightLevel(f); pw[k] = l > 0 ? l * (fl[f] ?? 1) : l; });
     pw[4] = s.power.main ? 1 : -1;
     for (const r of h.rooms) if (r.pw < MAX_PW) { const l = s.roomLevel(r.id); pw[r.pw] = l > 0 ? l * (fl[r.f] ?? 1) : l; }
-    this.mat.setFloats('power', pw);
-    this.mat.setFloat('time', t);
+    this.all('setFloats', 'power', pw);
+    this.all('setFloat', 'time', t);
 
     // porte
     for (const d of h.doors) {
@@ -702,10 +782,10 @@ export class HospitalRenderer {
       this.cctvCam.fov = c.fov;
       const dark = s.camDark(c);
       this.cctvState = { ir: dark ? 1 : 0, noSignal: s.camOffline.has(c.id) ? 1 : 0, glitch: (s.anomalyFx.camNoise[c.id] ?? 0) + (dark ? 0.3 : 0.05) };
-      this.mat.setVector4('irLight', new Vector4(pose.pos.x, pose.pos.y, pose.pos.z, dark ? 0.85 : 0));
+      this.all('setVector4', 'irLight', new Vector4(pose.pos.x, pose.pos.y, pose.pos.z, dark ? 0.85 : 0));
       if (this.scene.activeCamera !== this.cctvCam) this.scene.activeCamera = this.cctvCam;
     } else {
-      this.mat.setVector4('irLight', new Vector4(0, 0, 0, 0));
+      this.all('setVector4', 'irLight', new Vector4(0, 0, 0, 0));
       if (this.scene.activeCamera !== this.mainCam) this.scene.activeCamera = this.mainCam;
     }
     // monitor della reception: gira tra le telecamere ogni 6 secondi
@@ -742,8 +822,8 @@ export class HospitalRenderer {
       this.dyn.set([c.x, c.y, c.z, c.r], k * 4);
       this.dynC.set([c.c[0], c.c[1], c.c[2], c.i], k * 4);
     });
-    this.mat.setArray4('dlPos', Array.from(this.dyn));
-    this.mat.setArray4('dlCol', Array.from(this.dynC));
+    this.all('setArray4', 'dlPos', Array.from(this.dyn));
+    this.all('setArray4', 'dlCol', Array.from(this.dynC));
     // riflessi: le plafoniere più vicine allo sguardo, con la corrente che hanno adesso
     const rp = new Array<number>(MAX_REF * 4).fill(0), rc = rp.slice(), rb = rp.slice();
     this.ceilingLamps.map((c) => ({ c, d: Math.hypot(c.l.x - vp.x, (c.l.y - vp.y) * 3, c.l.z - vp.z) })).sort((a, b) => a.d - b.d).slice(0, MAX_REF).forEach(({ c, d }, k) => {
@@ -752,18 +832,32 @@ export class HospitalRenderer {
       rb[e + 1] = c.box[1]; rb[e + 2] = c.box[2]; rb[e + 3] = c.box[3];
       rc[e] = c.l.col[0]; rc[e + 1] = c.l.col[1]; rc[e + 2] = c.l.col[2];
     });
-    this.mat.setArray4('refPos', rp); this.mat.setArray4('refCol', rc); this.mat.setArray4('refBox', rb);
-    // torcia
-    if (s.torch && !cctv) {
-      this.mat.setVector4('spotPos', new Vector4(eye.x + look.x * 0.2, eye.y - 0.15, eye.z + look.z * 0.2, 2.2 * s.torchPower()));
-      this.mat.setVector4('spotDir', new Vector4(look.x, look.y, look.z, Math.cos(0.36)));
-    } else this.mat.setVector4('spotPos', new Vector4(0, 0, 0, 0));
+    this.all('setArray4', 'refPos', rp); this.all('setArray4', 'refCol', rc); this.all('setArray4', 'refBox', rb);
+    // torcia: tenuta in mano, un po' a destra e più in basso dell'occhio, così le ombre si vedono
+    const lit = s.torch && !cctv;
+    const spot = new Vector4(0, 0, 0, 0), dir = new Vector4(look.x, look.y, look.z, 0);
+    if (lit) {
+      const rl = Math.hypot(look.x, look.z) || 1, rx = look.z / rl, rz = -look.x / rl;
+      const px = eye.x + rx * 0.2 + look.x * 0.1, py = eye.y - 0.24, pz = eye.z + rz * 0.2 + look.z * 0.1;
+      const ax = eye.x + look.x * 7 - px, ay = eye.y + look.y * 7 - py, az = eye.z + look.z * 7 - pz, al = Math.hypot(ax, ay, az);
+      spot.set(px, py, pz, 2.2 * s.torchPower()); dir.set(ax / al, ay / al, az / al, 0);
+      this.torchCam.position.set(px, py, pz); this.torchCam.setTarget(new Vector3(px + dir.x, py + dir.y, pz + dir.z));
+      this.torchCam.getViewMatrix(true);
+      this.depthMat.setVector3('eye', this.torchCam.position);
+    }
+    this.all('setVector4', 'spotPos', spot); this.all('setVector4', 'spotDir', dir);
+    // la prima passata si fa comunque, a torcia spenta: la texture deve esistere prima che serva
+    this.torchRtt.refreshRate = lit && this.quality !== 'low' ? 1 : 0;
+    if (lit && this.quality === 'low') dir.w = 1; // senza ombre
+    if (lit) this.all('setMatrix', 'torchMat', this.torchCam.getViewMatrix().multiply(this.torchCam.getProjectionMatrix(true)));
+    this.furniture.show([viewCam.position.y, ...(this.rtt.refreshRate ? [this.deskCam.position.y] : [])]);
     // nebbia ed esposizione
     const prec = s.precip();
-    this.mat.setVector3('camPos', vp);
-    this.mat.setVector3('fogColor', new Vector3(0.035, 0.045, 0.08));
-    this.mat.setFloat('fogDensity', 0.0035 + prec * 0.005);
-    this.mat.setFloat('exposure', 1.42 * gfxBrightness);
+    this.all('setVector3', 'camPos', vp);
+    this.all('setVector3', 'fogColor', new Vector3(0.035, 0.045, 0.08));
+    this.all('setFloat', 'fogDensity', 0.0035 + prec * 0.005);
+    this.all('setFloat', 'exposure', 1.5);
+    this.film.update(t, gfxBrightness, s.dread());
     // precipitazioni
     const rain = s.weather.kind === 'rain', sleet = s.weather.kind === 'sleet';
     const right = viewCam.getDirection(Vector3.Right()), up = viewCam.getDirection(Vector3.Up());
@@ -774,15 +868,41 @@ export class HospitalRenderer {
     this.precipMat.setVector4('params', new Vector4(rain ? 9 : sleet ? 4 : 1.1, rain ? 0.6 : 0.35, rain ? 0.035 : 0.06, rain ? 9 : sleet ? 2.5 : 1));
     this.precipMat.setVector4('tint', new Vector4(rain ? 0.6 : 0.95, rain ? 0.68 : 0.97, rain ? 0.8 : 1, (rain ? 0.35 : 0.75) * (0.35 + prec)));
     this.precip.setEnabled(vp.y > -0.5);
+    const inside = !cctv && Math.abs(vp.x) < 10 && Math.abs(vp.z) < 11 && vp.y < 11;
+    this.dust.setEnabled(inside && this.quality !== 'low');
+    if (inside) {
+      this.dustMat.setVector3('camPos', vp); this.dustMat.setVector3('camRight', right); this.dustMat.setVector3('camUp', up);
+      this.dustMat.setVector4('spotPos', spot); this.dustMat.setVector4('spotDir', dir); this.dustMat.setFloat('time', t); this.dustMat.setFloat('room', 0.6);
+    }
     void CEIL; void BX0;
+  }
+
+  /** Lo stesso valore a muri e arredi. */
+  private all(fn: string, name: string, v: unknown): void { for (const m of this.mats) (m as unknown as Record<string, (n: string, v: unknown) => void>)[fn](name, v); }
+
+  /** Livello della grafica: antialias, ombre della torcia, pulviscolo. */
+  setQuality(g: GraphicsSettings): void {
+    this.quality = g.quality;
+    this.film.setSamples(g.quality === 'low' ? 1 : g.quality === 'medium' ? 2 : 4);
+    this.torchRtt.resize(g.quality === 'high' ? 1024 : 512);
+    this.film.bloom = g.quality === 'low' ? 0 : 1;
   }
 
   /** Mette la scena su una telecamera di sorveglianza o torna allo sguardo del guardiano. */
   dispose(): void {
     this.scene.customRenderTargets.length = 0;
     this.rtt.dispose();
-    this.cctvPP.dispose();
+    this.cctvPP.dispose(); this.torchRtt.dispose(); this.film.dispose();
   }
+}
+
+/** Una lucina: goccia sfaccettata, abbastanza tonda per la sua misura. */
+function bulb(m: MeshArrays, x: number, y: number, z: number, r: number): void {
+  const b = m.pos.length / 3, N = 7;
+  for (const [h, k] of [[1.5, 0], [0.5, 0.9], [-0.5, 0.9], [-1.1, 0]]) for (let i = 0; i <= N; i++) {
+    const a = (i / N) * Math.PI * 2; m.pos.push(x + Math.cos(a) * r * k, y + h * r, z + Math.sin(a) * r * k); m.nrm.push(Math.cos(a) * k, h * 0.5, Math.sin(a) * k);
+  }
+  for (let j = 0; j < 3; j++) for (let i = 0; i < N; i++) { const q = b + j * (N + 1) + i; m.idx.push(q, q + 1, q + N + 2, q, q + N + 2, q + N + 1); }
 }
 
 /** Testo disegnato su una tela 2D e caricato come texture grezza (affidabile anche su GPU software). */

@@ -9,18 +9,19 @@ export interface MeshArrays {
 export const emptyArrays = (): MeshArrays => ({ pos: [], nrm: [], col: [], on: [], off: [], pidx: [], mat: [], idx: [] });
 
 /** Materiali riconosciuti dallo shader: il dettaglio (fughe, venature, intonaco, trama) è calcolato lì. */
-export const MAT = { plain: 0, lino: 1, wood: 2, wall: 3, ceiling: 4, metal: 5, fabric: 6, tile: 7 } as const;
+export const MAT = { plain: 0, lino: 1, wood: 2, wall: 3, ceiling: 4, metal: 5, fabric: 6, tile: 7, concrete: 8, ceramic: 9, paint: 10, leather: 11, tread: 12 } as const;
 const BY_COLOR = new Map<RGB, number>([
-  [COL.wood, MAT.wood], [COL.woodDark, MAT.wood], [COL.doorWood, MAT.wood], [COL.metal, MAT.metal],
+  [COL.wood, MAT.wood], [COL.woodDark, MAT.wood], [COL.doorWood, MAT.wood], [COL.metal, MAT.metal], [COL.concrete, MAT.concrete], [COL.dark, MAT.leather],
   [COL.blanket, MAT.fabric], [COL.sheet, MAT.fabric], [COL.gown, MAT.fabric], [COL.scrubs, MAT.fabric],
 ]);
 /** Muri, pavimenti e soffitti: le uniche scatole suddivise a passo 1,2. */
 export const isShell = (b: Box): boolean => b.tess === 1.2;
 export const isFloor = (b: Box): boolean => isShell(b) && b.skip === F_NY;
 function materialOf(b: Box): number {
+  if (b.mat !== undefined) return b.mat;
   const known = BY_COLOR.get(b.c);
   if (known !== undefined) return known;
-  if (!isShell(b)) return MAT.plain;
+  if (!isShell(b)) return b.zone === 'out' ? MAT.plain : MAT.paint;
   if (b.skip === F_PY) return MAT.ceiling;
   const cold = b.c[2] > b.c[0] && b.c[0] > 0.7; // i colori dei bagni
   if (b.skip === F_NY) return cold ? MAT.tile : b.c[0] > b.c[2] * 1.3 ? MAT.wood : MAT.lino;
@@ -79,7 +80,7 @@ export class Baker {
   }
 
   /** Prepara una faccia: per ogni lampada, solo gli oggetti che possono davvero farle ombra. */
-  prepare(zone: string, q: Aabb): void {
+  prepare(zone: string, q: Aabb, self?: Box): void {
     this.shadowers = []; this.around = [];
     const all = this.casters.get(zone);
     const lamps = this.byZone.get(zone);
@@ -90,9 +91,9 @@ export class Baker {
         z0: Math.min(q.z0, l.z - 0.3), z1: Math.max(q.z1, l.z + 0.3),
       };
       // ciò che tocca la lampada è il suo sostegno: non la spegne
-      this.shadowers.push(all.filter((b) => near(b, hull, 0) && !near(b, { x0: l.x, x1: l.x, y0: l.y, y1: l.y, z0: l.z, z1: l.z }, 0.2)));
+      this.shadowers.push(all.filter((b) => b !== self && near(b, hull, 0) && !near(b, { x0: l.x, x1: l.x, y0: l.y, y1: l.y, z0: l.z, z1: l.z }, 0.2)));
     }
-    for (const src of [all, this.shell.get(zone)]) if (src) for (const b of src) if (near(b, q, AO_R)) this.around.push(b);
+    for (const src of [all, this.shell.get(zone)]) if (src) for (const b of src) if (b !== self && near(b, q, AO_R)) this.around.push(b);
   }
 
   private visible(li: number, l: Lamp, x: number, y: number, z: number): number {
@@ -204,10 +205,87 @@ export function addBox(m: MeshArrays, b: Box, baker: Baker | null, fixed?: { on:
   if (!(skip & 32)) quad(m, baker, z('pz'), b.p, b.c, a, [b.x0, b.y0, b.z1], [W, 0, 0], [0, Hh, 0], [0, 0, 1], div(W), div(Hh), fixed, z('pz') === 'out' ? 0 : mat);
 }
 
+/**
+ * Scatola dagli spigoli arrotondati, con la luce precalcolata di ogni punto: materassi, cuscini, pile di teli, sanitari.
+ * Ogni faccia è una griglia proiettata sul solido smussato, così la normale gira dolcemente attorno al bordo.
+ */
+export function addSoft(m: MeshArrays, b: Box, baker: Baker | null, radius: number, fixed?: { on: RGB; off: RGB }): void {
+  const h = [(b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2, (b.z1 - b.z0) / 2], c = [b.x0 + h[0], b.y0 + h[1], b.z0 + h[2]];
+  const r = Math.min(radius, h[0], h[1], h[2]), mat = materialOf(b);
+  const cuts = (half: number): number[] => { const e = half - r, o = [-half, -e - r * 0.45, -e]; if (e > 0.12) o.push(0); return [...o, e, e + r * 0.45, half]; };
+  baker?.prepare(b.zone, b, b); // non si fa ombra da solo: gli spigoli smussati stanno dentro la propria scatola
+  for (let ax = 0; ax < 3; ax++) for (const s of [-1, 1]) {
+    const u = (ax + 1) % 3, v = (ax + 2) % 3, cu = cuts(h[u]), cv = cuts(h[v]), base = m.pos.length / 3;
+    for (const q of cv) for (const w of cu) {
+      const p = [0, 0, 0]; p[ax] = s * h[ax]; p[u] = w; p[v] = q;
+      const core = p.map((x, k) => Math.max(-(h[k] - r), Math.min(h[k] - r, x)));
+      const d = p.map((x, k) => x - core[k]), len = Math.hypot(d[0], d[1], d[2]) || 1, n = d.map((x) => x / len);
+      const x = c[0] + core[0] + n[0] * r, y = c[1] + core[1] + n[1] * r, z = c[2] + core[2] + n[2] * r;
+      m.pos.push(x, y, z); m.nrm.push(n[0], n[1], n[2]); m.col.push(b.c[0], b.c[1], b.c[2], 1); m.pidx.push(b.p); m.mat.push(mat);
+      if (fixed || !baker) { m.on.push(...(fixed?.on ?? [1, 1, 1])); m.off.push(...(fixed?.off ?? [0.1, 0.1, 0.1])); }
+      else { baker.light(b.zone, x + n[0] * 0.03, y + n[1] * 0.03, z + n[2] * 0.03, n[0], n[1], n[2], tmp, true); m.on.push(...tmp.on); m.off.push(...tmp.off); }
+    }
+    const W = cu.length;
+    for (let j = 0; j < cv.length - 1; j++) for (let i = 0; i < W - 1; i++) {
+      const k = base + j * W + i;
+      m.idx.push(k, k + 1, k + W + 1, k, k + W + 1, k + W);
+    }
+  }
+}
+
+/** Disco bombato (oblò delle lavatrici): l'asse è il lato più sottile della scatola. */
+export function addDisc(m: MeshArrays, b: Box, baker: Baker | null): void {
+  const h = [(b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2, (b.z1 - b.z0) / 2], c = [b.x0 + h[0], b.y0 + h[1], b.z0 + h[2]];
+  const ax = h.indexOf(Math.min(...h)), u = (ax + 1) % 3, v = (ax + 2) % 3, mat = materialOf(b), N = 28;
+  for (const s of [-1, 1]) {
+    const base = m.pos.length / 3, RR = [[0, 1], [0.7, 0.92], [0.94, 0.7], [1, 0]];
+    for (const [r, k] of RR) for (let i = 0; i <= N; i++) {
+      const a = (i / N) * Math.PI * 2, p = [0, 0, 0], n = [0, 0, 0];
+      p[ax] = c[ax] + s * h[ax] * k; p[u] = c[u] + Math.cos(a) * h[u] * r; p[v] = c[v] + Math.sin(a) * h[v] * r;
+      const e = r * r * 0.8; n[ax] = s * Math.sqrt(1 - e * e); n[u] = Math.cos(a) * e; n[v] = Math.sin(a) * e;
+      m.pos.push(p[0], p[1], p[2]); m.nrm.push(n[0], n[1], n[2]); m.col.push(b.c[0], b.c[1], b.c[2], 1); m.pidx.push(b.p); m.mat.push(mat);
+      if (baker) baker.light(b.zone, p[0], p[1], p[2], n[0], n[1], n[2], tmp);
+      m.on.push(...tmp.on); m.off.push(...tmp.off);
+    }
+    for (let j = 0; j < RR.length - 1; j++) for (let i = 0; i < N; i++) { const k = base + j * (N + 1) + i; m.idx.push(k, k + 1, k + N + 2, k, k + N + 2, k + N + 1); }
+  }
+}
+
+const hash = (a: number, b: number, c: number): number => { const v = Math.sin(a * 12.9898 + b * 78.233 + c * 37.719) * 43758.5453; return v - Math.floor(v); };
+/** Una fila di volumi al posto di una scatola piena: spessori, altezze e tinte diverse, qualcuno più indietro. */
+export function bookRow(b: Box): Box[] {
+  const X = b.books === 'x', a0 = X ? b.x0 : b.z0, a1 = X ? b.x1 : b.z1, out: Box[] = [];
+  for (let a = a0, k = 0; a < a1 - 0.012; k++) {
+    const r = hash(a, b.y0, X ? b.z0 : b.x0), q = hash(b.y0, a, k + 3), t = 0.018 + r * 0.034, e = Math.min(a1, a + t);
+    if (q > 0.06) {
+      const y1 = b.y0 + (b.y1 - b.y0) * (0.72 + 0.28 * q), k2 = 0.55 + 0.75 * r, g = q > 0.75 ? 0.5 : 0;
+      const col: RGB = [b.c[0] * k2 * (1 - g) + 0.55 * g, b.c[1] * k2 * (1 - g) + 0.47 * g, b.c[2] * k2 * (1 - g) + 0.36 * g];
+      const inn = 0.02 * hash(k, a, 1), o: Box = { ...b, books: undefined, c: col, y1, tess: 9, skip: F_NY, mat: MAT.leather };
+      if (X) { o.x0 = a; o.x1 = e - 0.0015; o.z0 += inn; o.z1 -= inn; } else { o.z0 = a; o.z1 = e - 0.0015; o.x0 += inn; o.x1 -= inn; }
+      out.push(o);
+    }
+    a = e;
+  }
+  return out;
+}
+
+/** Luce di un arredo: media del punto e direzione da cui arriva, con e senza corrente. */
+export function propLight(baker: Baker, zone: string, x: number, y: number, z: number): { on: RGB; off: RGB; dOn: RGB; dOff: RGB } {
+  const r = { on: [0, 0, 0] as RGB, off: [0, 0, 0] as RGB, dOn: [0, 0, 0] as RGB, dOff: [0, 0, 0] as RGB };
+  const g = (c: RGB) => c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11;
+  for (const n of [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]]) {
+    baker.light(zone, x, y, z, n[0], n[1], n[2], tmp);
+    for (let k = 0; k < 3; k++) { r.on[k] += tmp.on[k] / 6; r.off[k] += tmp.off[k] / 6; r.dOn[k] += (n[k] * g(tmp.on)) / 2; r.dOff[k] += (n[k] * g(tmp.off)) / 2; }
+  }
+  const fit = (d: RGB, m: number) => { const l = Math.hypot(...d) / Math.max(m, 1e-4), s = 1 / Math.max(m, 1e-4) * (l > 0.95 ? 0.95 / l : 1); for (let k = 0; k < 3; k++) d[k] *= s; };
+  fit(r.dOn, g(r.on)); fit(r.dOff, g(r.off));
+  return r;
+}
+
 export function addCyl(m: MeshArrays, c: Cyl, baker: Baker | null, fixed?: { on: RGB; off: RGB }): void {
   const a = alphaOf(c.emit);
   const n = c.seg < 16 && Math.max(c.r0, c.r1) > 0.05 && c.zone !== 'out' && c.c !== COL.pine ? 16 : c.seg;
-  const mat = BY_COLOR.get(c.c) ?? MAT.plain;
+  const mat = BY_COLOR.get(c.c) ?? (c.zone === 'out' ? MAT.plain : MAT.paint);
   const slope = (c.r0 - c.r1) / Math.max(1e-3, c.y1 - c.y0);
   for (let i = 0; i < n; i++) {
     const a0 = (i / n) * Math.PI * 2, a1 = ((i + 1) / n) * Math.PI * 2, am = (a0 + a1) / 2;

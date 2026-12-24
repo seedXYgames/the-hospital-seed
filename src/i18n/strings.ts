@@ -53,6 +53,8 @@ const it: Record<string, string> = {
   'settings.graphics': 'Grafica',
   'settings.brightness': 'Luminosità del display',
   'settings.brightnessHint': 'Regola finché, a luci spente, il corridoio si distingue appena. La notte resta notte.',
+  'settings.quality': 'Qualità',
+  'settings.qualityHint': 'Alta per computer recenti, Bassa per quelli lenti. La risoluzione si adatta da sola per restare fluida.',
   'settings.quality.low': 'Bassa', 'settings.quality.medium': 'Media', 'settings.quality.high': 'Alta',
   'settings.on': 'Sì', 'settings.off': 'No', 'settings.back': 'Indietro', 'settings.meters': '{n} m',
 
@@ -231,6 +233,8 @@ const en: Record<string, string> = {
   'settings.graphics': 'Graphics',
   'settings.brightness': 'Display brightness',
   'settings.brightnessHint': 'Adjust until, with the lights out, the corridor can just be made out. Night stays night.',
+  'settings.quality': 'Quality',
+  'settings.qualityHint': 'High for recent computers, Low for slow ones. Resolution adapts by itself to stay smooth.',
   'settings.quality.low': 'Low', 'settings.quality.medium': 'Medium', 'settings.quality.high': 'High',
   'settings.on': 'On', 'settings.off': 'Off', 'settings.back': 'Back', 'settings.meters': '{n} m',
 

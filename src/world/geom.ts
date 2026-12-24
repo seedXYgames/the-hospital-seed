@@ -27,11 +27,32 @@ export interface Box {
   skip?: number;
   /** Passo massimo della suddivisione delle facce (m): più fitto = luce precalcolata più morbida. */
   tess?: number;
+  /** Conta per urti e ombre ma non si disegna: al suo posto c'è un modello. */
+  ghost?: boolean;
+  /** Raggio degli spigoli arrotondati (m). */
+  soft?: number;
+  /** Faccia tonda (oblò): la scatola diventa un disco bombato. */
+  disc?: boolean;
+  /** Superficie fotografica, se non si ricava dal colore (vedi MAT in render/bake). */
+  mat?: number;
+  /** Una fila di volumi o cartelle al posto della scatola piena: asse lungo cui stanno affiancati. */
+  books?: 'x' | 'z';
+}
+
+/** Un arredo fotografico. Le misure a 0 seguono le altre, in proporzione. */
+export interface Prop {
+  m: string; x: number; y: number; z: number;
+  /** Verso cui guarda il davanti. */
+  nx: number; nz: number;
+  w: number; h: number; d: number;
+  zone: string; p: PowerIdx;
+  tint?: number;
 }
 
 export interface Cyl {
   x: number; z: number; y0: number; y1: number; r0: number; r1: number; seg: number;
   c: RGB; zone: string; p: PowerIdx; emit?: 0 | 1 | 2;
+  ghost?: boolean;
 }
 
 export interface Lamp {

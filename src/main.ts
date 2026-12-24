@@ -21,16 +21,17 @@ import { HospitalRenderer } from './render/hospitalRenderer';
 import { ELEV, FLOORS, FLOOR_NAME, FLOOR_SHORT, MAP_KINDS, SPAWN, TERM_SCREEN, roomById } from './world/hospital';
 import { ghostNote } from './game/horror';
 import { GUARD } from './world/names';
+import { RealAssets, setRealAssets } from './render/realAssets';
 import { loadSettings } from './ui/settingsStore';
 import { Ui, type Dossier, type MapView, type PhoneView, type TerminalView } from './ui/ui';
 
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const root = document.getElementById('ui-root') as HTMLElement;
-const engine = new Engine(canvas, true, { preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' }, false);
+const engine = new Engine(canvas, false, { preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' }, false);
 const sharpness = new Sharpness();
-const applySharpness = () => engine.setHardwareScalingLevel(1 / sharpness.ratio);
-applySharpness();
+const applySharpness = () => engine.setHardwareScalingLevel(1 / (sharpness.ratio * settings.gfx.renderScale));
 let settings: Settings = loadSettings();
+applySharpness();
 const audio = new AudioEngine();
 // la voce del narratore: neurale e offline (Piper), con la voce del browser come riserva
 const tts = new NeuralTts(new Tts(), () => audio.voiceOutput());
@@ -64,6 +65,7 @@ function buildView(seed: number): View {
   scene.activeCamera = camera;
   const shift = new Shift(seed, L());
   const r = new HospitalRenderer(scene, shift, camera, L());
+  r.setQuality(settings.gfx);
   return { scene, camera, shift, r };
 }
 
@@ -125,7 +127,7 @@ function unlockPointer(): void { wantLock = false; if (document.pointerLockEleme
 
 const callbacks: UiCallbacks & { onMapFloor(f: number): void; onTerminal(a: string): void; onReport(id: string): void } = {
   onStartGame: (seed) => startGame(seed),
-  onSettingsChanged: (s) => { settings = s; if (view) { view.shift.lang = s.lang; view.r.relabel(s.lang); } },
+  onSettingsChanged: (s) => { const q = settings.gfx.quality; settings = s; if (q !== s.gfx.quality) { sharpness.reset(); applySharpness(); view?.r.setQuality(s.gfx); } if (view) { view.shift.lang = s.lang; view.r.relabel(s.lang); } },
   onResume: () => { paused = false; ui.show('game'); if (!view?.shift.cctv.active) lockPointer(); void audio.resume(); },
   onAbandon: () => { view?.shift.finish('abandoned'); tts.cancel(); showMenu(); },
   onReport: (id: string) => { view?.shift.report(id); refreshPhone(true); },
@@ -516,4 +518,7 @@ function exposeDev(): void {
   };
 }
 
-showMenu();
+// materiali e arredi fotografici: una volta sola, prima del menu
+ui.show('loading'); ui.setLoadingProgress(0.02);
+void RealAssets.load(engine, (f) => ui.setLoadingProgress(0.02 + f * 0.28)).then((a) => { setRealAssets(a); showMenu(); });
+

@@ -7,7 +7,7 @@ import type { L10n, Vec3 } from '../core/contracts';
 import { Rng, streamFor } from '../core/rng';
 import {
   COL, F_NY, F_PY, PWR_ALWAYS, PWR_MAIN, box, cbox, powerOfFloor, shade,
-  type Aabb, type Box, type Cyl, type Lamp, type PowerIdx, type RGB,
+  type Aabb, type Box, type Cyl, type Lamp, type PowerIdx, type RGB, type Prop,
 } from './geom';
 import { FEMALE_FIRST, LAST_NAMES, MALE_FIRST, patientDossier, patientStory } from './names';
 
@@ -175,6 +175,8 @@ export interface Hospital {
   trees: XmasTree[];
   boxes: Box[];
   cyls: Cyl[];
+  /** Arredi fotografici: solo aspetto, gli urti restano nelle scatole. */
+  props: Prop[];
   lamps: Lamp[];
   /** Scatole solide per le collisioni (statiche). */
   solids: Aabb[];
@@ -240,17 +242,22 @@ class Builder {
   constructor(seed: number) {
     this.h = {
       seed, rooms: [], doors: [], windows: [], objs: [], patients: [], staff: [], cams: [], signs: [], garlands: [], trees: [],
-      boxes: [], cyls: [], lamps: [], solids: [], checkpoints: {}, sources: { water: [], linen: [], kettle: [], batteries: [] },
+      boxes: [], cyls: [], props: [], lamps: [], solids: [], checkpoints: {}, sources: { water: [], linen: [], kettle: [], batteries: [] },
       corridors: [], topology: {}, santa: null,
     };
   }
+  private hidden = false;
+  /** Costruisce i volumi di un arredo senza disegnarli: restano urti e ombre, l'aspetto lo dà un modello. */
+  hide(fn: () => void): void { const was = this.hidden; this.hidden = true; try { fn(); } finally { this.hidden = was; } }
+  prop(q: Prop): void { this.h.props.push(q); }
   add(b: Box): Box {
+    if (this.hidden) b.ghost = true;
     this.h.boxes.push(b);
     if (b.solid) this.h.solids.push({ x0: b.x0, x1: b.x1, y0: b.y0, y1: b.y1, z0: b.z0, z1: b.z1 });
     return b;
   }
   solid(a: Aabb): void { this.h.solids.push(a); }
-  cyl(c: Cyl): void { this.h.cyls.push(c); }
+  cyl(c: Cyl): void { if (this.hidden) c.ghost = true; this.h.cyls.push(c); }
   lamp(l: Lamp): void { this.h.lamps.push(l); }
   obj(kind: ObjKind, f: FloorId, x: number, y: number, z: number, r: number, room: string, data?: string, id?: string): Obj {
     const o: Obj = { id: id ?? `${kind}-${++this.oid}`, kind, f, x, y, z, r, room, data };
@@ -302,6 +309,13 @@ class Local {
     const q = this.pt(u, d);
     return this.b.obj(kind, this.r.f, q.x, this.y + yy, q.z, r, this.r.id, data, id);
   }
+  /** Un arredo fotografico col davanti verso n; misure a 0 = proporzioni del modello. */
+  prop(m: string, u: number, d: number, yy: number, n: { nx: number; nz: number }, w = 0, h = 0, dd = 0, tint?: number): void {
+    const q = this.pt(u, d);
+    this.b.prop({ m, x: q.x, y: this.y + yy, z: q.z, ...n, w, h, d: dd, zone: this.r.zone, p: this.p, tint });
+  }
+  /** Verso qualunque: k gradi rispetto a chi guarda dentro la stanza. */
+  turn(k: number): { nx: number; nz: number } { const a = this.yawIn + (k * Math.PI) / 180; return { nx: Math.sin(a), nz: Math.cos(a) }; }
   /** Normale che punta verso +d (k = 1) o verso il muro della porta (k = -1). */
   nD(k: 1 | -1): { nx: number; nz: number } { return this.dw.axis === 'x' ? { nx: 0, nz: this.s * k } : { nx: this.s * k, nz: 0 }; }
   /** Normale verso +u (k = 1) o verso -u. */
@@ -528,7 +542,7 @@ export function generateHospital(seed: number): Hospital {
       b.h.rooms.push(lobby);
     }
     buildFloor(b, plan, rooms, drng);
-    for (const r of rooms) furnish(b, r, prng, drng);
+    for (const r of rooms) { furnish(b, r, prng, drng); dressRoom(b, r); }
     if (f === 20) buildReception(b, b.h.rooms.find((r) => r.id === 'lobby') as Room, drng);
     dressCorridors(b, f, drng);
   }
@@ -539,6 +553,7 @@ export function generateHospital(seed: number): Hospital {
   const pwOf = new Map(b.h.rooms.map((r) => [r.zone, r.pw]));
   for (const bx of b.h.boxes) if (bx.p !== PWR_ALWAYS && bx.p !== PWR_MAIN) { const q = pwOf.get(bx.zone); if (q !== undefined) bx.p = q; }
   for (const c of b.h.cyls) if (c.p !== PWR_ALWAYS && c.p !== PWR_MAIN) { const q = pwOf.get(c.zone); if (q !== undefined) c.p = q; }
+  for (const q of b.h.props) { const w = pwOf.get(q.zone); if (w !== undefined) q.p = w; }
   for (const l of b.h.lamps) if (l.p !== PWR_ALWAYS && l.p !== PWR_MAIN) { const q = pwOf.get(l.zone); if (q !== undefined) l.p = q; }
   placeSwitches(b);
   // se nessun soggiorno ha accolto il Babbo Natale, sta in accettazione accanto all'albero
@@ -765,6 +780,8 @@ type WallName = 'far' | 'left' | 'right' | 'near';
 class WallFrame {
   readonly len: number;
   constructor(readonly L: Local, readonly w: WallName) { this.len = w === 'far' || w === 'near' ? L.W : L.D; }
+  /** Asse del mondo lungo cui corre il muro. */
+  get along(): 'x' | 'z' { return (this.w === 'far' || this.w === 'near') === (this.L.dw.axis === 'x') ? 'x' : 'z'; }
   ud(a: number, bb: number): [number, number] {
     const L = this.L;
     bb += WT / 2; // la faccia interna del muro sta a mezzo spessore dal confine della stanza
@@ -783,10 +800,21 @@ class WallFrame {
   cyl(a: number, bb: number, y0: number, y1: number, r0: number, r1: number, c: RGB, seg = 10, emit?: 0 | 1 | 2): void { const [u, d] = this.ud(a, bb); this.L.cyl(u, d, y0, y1, r0, r1, c, seg, emit); }
   obj(kind: ObjKind, a: number, yy: number, bb: number, r: number, data?: string, id?: string): Obj { const [u, d] = this.ud(a, bb); return this.L.obj(kind, u, yy, d, r, data, id); }
   lamp(a: number, bb: number, yy: number, col: RGB, i: number, r: number, mode: Lamp['mode'] = 'main'): void { const [u, d] = this.ud(a, bb); this.L.lamp(u, d, yy, col, i, r, mode); }
+  /** Arredo col dorso al muro (o verso il muro con back = true). */
+  prop(m: string, a: number, bb: number, yy = 0, w = 0, h = 0, d = 0, back = false, tint?: number): void {
+    const [u, dd] = this.ud(a, bb), n = this.n();
+    this.L.prop(m, u, dd, yy, back ? { nx: -n.nx, nz: -n.nz } : n, w, h, d, tint);
+  }
   /** Normale del muro verso la stanza. */
   n(): { nx: number; nz: number } { const L = this.L; return this.w === 'far' ? L.nD(-1) : this.w === 'near' ? L.nD(1) : this.w === 'left' ? L.nU(1) : L.nU(-1); }
   sign(a: number, yy: number, w: number, h: number, text: L10n, style: Sign['style'] = 'room'): void { const [u, d] = this.ud(a, 0.03); this.L.sign(u, yy, d, this.n(), w, h, text, style); }
 }
+
+/** Scelta stabile legata al posto: varia l'arredo senza toccare la sequenza casuale della mappa. */
+const at01 = (x: number, z: number, k = 0): number => { const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
+const at = <T>(list: readonly T[], x: number, z: number, k = 0): T => list[Math.floor(at01(x, z, k) * list.length) % list.length];
+/** Superfici fotografiche indicate a mano (gli stessi numeri di MAT in render/bake). */
+const S = { wood: 2, metal: 5, fabric: 6, tile: 7, ceramic: 9, paint: 10, leather: 11 } as const;
 
 const C = {
   steel: [0.7, 0.72, 0.74] as RGB, grey: [0.55, 0.57, 0.58] as RGB, cream: [0.86, 0.83, 0.74] as RGB, laminate: [0.78, 0.74, 0.66] as RGB,
@@ -797,23 +825,28 @@ const C = {
 
 // ---- pezzi d'arredo (in coordinate di un muro)
 
-function table(fr: WallFrame, a0: number, a1: number, b0: number, b1: number, h = 0.74, top: RGB = C.laminate): void {
-  fr.box(a0, a1, h - 0.04, h, b0, b1, top);
-  for (const [a, bb] of [[a0 + 0.05, b0 + 0.05], [a1 - 0.08, b0 + 0.05], [a0 + 0.05, b1 - 0.08], [a1 - 0.08, b1 - 0.08]]) fr.box(a, a + 0.04, 0, h - 0.04, bb, bb + 0.04, C.steel);
+function table(fr: WallFrame, a0: number, a1: number, b0: number, b1: number, h = 0.74, top: RGB = C.laminate, model = 'wooden_table_02', back = false): void {
+  const boxes = () => {
+    fr.box(a0, a1, h - 0.04, h, b0, b1, top);
+    for (const [a, bb] of [[a0 + 0.05, b0 + 0.05], [a1 - 0.08, b0 + 0.05], [a0 + 0.05, b1 - 0.08], [a1 - 0.08, b1 - 0.08]]) fr.box(a, a + 0.04, 0, h - 0.04, bb, bb + 0.04, C.steel, { mat: S.metal });
+  };
+  if (model) { fr.L.b.hide(boxes); fr.prop(model, (a0 + a1) / 2, (b0 + b1) / 2, 0, a1 - a0, h, b1 - b0, back); } else boxes();
   const [u0, d0] = fr.ud(a0, b0), [u1, d1] = fr.ud(a1, b1);
   fr.L.solid(Math.min(u0, u1), Math.max(u0, u1), 0, h, Math.min(d0, d1), Math.max(d0, d1));
 }
-function chair(fr: WallFrame, a: number, bb: number, backToWall: boolean, col: RGB = C.vinyl): void {
-  fr.box(a - 0.22, a + 0.22, 0.44, 0.5, bb - 0.22, bb + 0.22, col);
-  const bk = backToWall ? bb - 0.22 : bb + 0.18;
-  fr.box(a - 0.22, a + 0.22, 0.5, 0.95, bk, bk + 0.05, col);
-  for (const [da, db] of [[-0.2, -0.2], [0.17, -0.2], [-0.2, 0.17], [0.17, 0.17]]) fr.box(a + da, a + da + 0.03, 0, 0.44, bb + db, bb + db + 0.03, C.steel);
+function chair(fr: WallFrame, a: number, bb: number, backToWall: boolean, col: RGB = C.vinyl, model = 'SchoolChair_01', h = 0.88): void {
+  fr.L.b.hide(() => {
+    fr.box(a - 0.22, a + 0.22, 0.44, 0.5, bb - 0.22, bb + 0.22, col);
+    const bk = backToWall ? bb - 0.22 : bb + 0.18;
+    fr.box(a - 0.22, a + 0.22, 0.5, 0.95, bk, bk + 0.05, col);
+  });
+  fr.prop(model, a, bb, 0, 0, h, 0, !backToWall);
 }
 function shelving(fr: WallFrame, a0: number, a1: number, depth: number, levels: number, fill: (k: number, j: number, a: number, aa: number) => void, h = 2.0, col: RGB = C.steel): void {
-  for (const a of [a0, a1 - 0.04]) for (const bb of [0.04, depth - 0.04]) fr.box(a, a + 0.04, 0, h, bb - 0.02, bb + 0.02, col);
+  for (const a of [a0, a1 - 0.04]) for (const bb of [0.04, depth - 0.04]) fr.box(a, a + 0.04, 0, h, bb - 0.02, bb + 0.02, col, col === C.steel ? { mat: S.metal } : {});
   for (let k = 0; k < levels; k++) {
     const y = 0.12 + (k * (h - 0.2)) / (levels - 1 || 1);
-    fr.box(a0, a1, y, y + 0.03, 0.02, depth, col);
+    fr.box(a0, a1, y, y + 0.03, 0.02, depth, col, col === C.steel ? { mat: S.metal } : {});
     if (k < levels - 1) {
       const n = Math.max(1, Math.floor((a1 - a0) / 0.45));
       for (let j = 0; j < n; j++) fill(k, j, a0 + 0.03 + (j * (a1 - a0 - 0.06)) / n, a0 + 0.03 + ((j + 1) * (a1 - a0 - 0.06)) / n - 0.04);
@@ -823,30 +856,43 @@ function shelving(fr: WallFrame, a0: number, a1: number, depth: number, levels: 
   fr.L.solid(Math.min(u0, u1), Math.max(u0, u1), 0, h, Math.min(d0, d1), Math.max(d0, d1));
 }
 function cabinet(fr: WallFrame, a0: number, a1: number, depth: number, h: number, col: RGB = C.cream, doors = 2): void {
-  fr.sbox(a0, a1, 0, h, 0, depth, col);
+  fr.sbox(a0, a1, 0, h, 0, depth, col, { soft: 0.012 });
   for (let k = 1; k < doors; k++) { const a = a0 + ((a1 - a0) * k) / doors; fr.box(a - 0.005, a + 0.005, 0.05, h - 0.05, depth, depth + 0.005, shade(col, 0.7)); }
   for (let k = 0; k < doors; k++) { const a = a0 + ((a1 - a0) * (k + 0.5)) / doors + (k % 2 ? -0.08 : 0.08); fr.box(a - 0.01, a + 0.01, h * 0.55, h * 0.55 + 0.12, depth, depth + 0.02, C.steel); }
 }
 function sink(fr: WallFrame, a: number, mirror = true): void {
-  fr.box(a - 0.3, a + 0.3, 0.78, 0.86, 0, 0.48, COL.white);
-  fr.box(a - 0.22, a + 0.22, 0.6, 0.78, 0.05, 0.4, COL.white);
-  fr.cyl(a, 0.08, 0.86, 1.0, 0.02, 0.02, C.steel, 6);
-  if (mirror) fr.box(a - 0.3, a + 0.3, 1.15, 1.75, 0, 0.015, C.mirror);
-  fr.box(a + 0.4, a + 0.52, 1.15, 1.4, 0, 0.08, COL.white); // dispenser
-  fr.box(a - 0.55, a - 0.4, 1.2, 1.45, 0, 0.09, [0.85, 0.85, 0.85]); // salviette
+  const cer = { mat: S.ceramic };
+  // vasca con il bordo rialzato attorno alla conca, colonna, rubinetto a collo
+  fr.box(a - 0.3, a + 0.3, 0.7, 0.8, 0, 0.48, COL.white, { ...cer, soft: 0.05 });
+  fr.box(a - 0.3, a + 0.3, 0.76, 0.87, 0, 0.13, COL.white, { ...cer, soft: 0.03 });
+  fr.box(a - 0.3, a + 0.3, 0.76, 0.87, 0.42, 0.48, COL.white, { ...cer, soft: 0.028 });
+  for (const q of [-0.3, 0.24]) fr.box(a + q, a + q + 0.06, 0.76, 0.87, 0.02, 0.47, COL.white, { ...cer, soft: 0.028 });
+  fr.cyl(a, 0.27, 0.801, 0.803, 0.025, 0.025, COL.metal, 12);
+  fr.box(a - 0.1, a + 0.1, 0.02, 0.74, 0.02, 0.2, COL.white, { ...cer, soft: 0.07 });
+  fr.cyl(a, 0.08, 0.86, 1.02, 0.018, 0.016, COL.metal, 12);
+  fr.box(a - 0.013, a + 0.013, 1.0, 1.026, 0.07, 0.24, COL.metal, { soft: 0.012 });
+  for (const q of [-0.09, 0.09]) fr.box(a + q - 0.03, a + q + 0.03, 0.87, 0.9, 0.05, 0.1, COL.metal, { soft: 0.014 });
+  if (mirror) { fr.box(a - 0.32, a + 0.32, 1.13, 1.77, 0, 0.012, COL.metal); fr.box(a - 0.3, a + 0.3, 1.15, 1.75, 0.012, 0.018, C.mirror, cer); }
+  fr.box(a + 0.4, a + 0.52, 1.15, 1.4, 0, 0.08, COL.white, { soft: 0.025 }); // dispenser
+  fr.box(a - 0.55, a - 0.4, 1.2, 1.45, 0, 0.09, [0.85, 0.85, 0.85], { soft: 0.02 }); // salviette
   const [u0, d0] = fr.ud(a - 0.3, 0), [u1, d1] = fr.ud(a + 0.3, 0.48);
   fr.L.solid(Math.min(u0, u1), Math.max(u0, u1), 0.55, 0.9, Math.min(d0, d1), Math.max(d0, d1));
 }
 function toilet(fr: WallFrame, a: number, grab = true): void {
-  fr.sbox(a - 0.19, a + 0.19, 0, 0.42, 0.1, 0.68, COL.white);
-  fr.box(a - 0.2, a + 0.2, 0.42, 0.45, 0.1, 0.7, [0.95, 0.95, 0.93]);
-  fr.box(a - 0.22, a + 0.22, 0.42, 0.8, 0, 0.18, COL.white);
+  const cer = { mat: S.ceramic };
+  fr.L.b.hide(() => fr.sbox(a - 0.19, a + 0.19, 0, 0.42, 0.1, 0.68, COL.white));
+  fr.box(a - 0.12, a + 0.12, 0, 0.3, 0.14, 0.52, COL.white, { ...cer, soft: 0.09 });
+  fr.box(a - 0.19, a + 0.19, 0.18, 0.41, 0.12, 0.68, COL.white, { ...cer, soft: 0.17 });
+  fr.box(a - 0.2, a + 0.2, 0.395, 0.425, 0.16, 0.7, [0.95, 0.95, 0.93], { ...cer, soft: 0.015 });
+  fr.box(a - 0.2, a + 0.2, 0.42, 0.45, 0.16, 0.69, [0.95, 0.95, 0.93], { ...cer, soft: 0.015 });
+  fr.box(a - 0.22, a + 0.22, 0.4, 0.8, 0, 0.18, COL.white, { ...cer, soft: 0.04 });
+  fr.box(a - 0.03, a + 0.03, 0.8, 0.812, 0.06, 0.12, COL.metal);
   if (grab) {
-    fr.box(a + 0.38, a + 0.42, 0.75, 0.79, 0.05, 0.75, C.steel);
-    fr.box(a - 0.42, a - 0.38, 0.75, 0.79, 0.05, 0.75, C.steel);
-    fr.box(a + 0.38, a + 0.42, 0.3, 0.79, 0.73, 0.77, C.steel);
+    fr.box(a + 0.38, a + 0.42, 0.75, 0.79, 0.0, 0.75, COL.metal, { soft: 0.019 });
+    fr.box(a - 0.42, a - 0.38, 0.75, 0.79, 0.0, 0.75, COL.metal, { soft: 0.019 });
+    fr.box(a + 0.38, a + 0.42, 0.3, 0.79, 0.73, 0.77, COL.metal, { soft: 0.019 });
   }
-  fr.cyl(a + 0.55, 0.06, 0.6, 0.72, 0.07, 0.07, COL.white, 8); // portarotolo
+  fr.cyl(a + 0.55, 0.06, 0.6, 0.72, 0.06, 0.06, COL.white, 8); // portarotolo
 }
 function alarmCord(fr: WallFrame, a: number): void {
   fr.box(a - 0.05, a + 0.05, 2.2, 2.3, 0, 0.05, COL.white);
@@ -857,13 +903,12 @@ function ivPole(L: Local, u: number, d: number): void {
   L.cyl(u, d, 0, 0.06, 0.25, 0.25, C.steel, 5);
   L.cyl(u, d, 0.06, 1.95, 0.015, 0.015, C.steel, 5);
   L.box(u - 0.15, u + 0.15, 1.93, 1.95, d - 0.01, d + 0.01, C.steel);
-  L.box(u - 0.12, u - 0.04, 1.6, 1.85, d - 0.02, d + 0.02, [0.85, 0.92, 0.95]);
+  L.box(u - 0.14, u - 0.03, 1.6, 1.86, d - 0.025, d + 0.025, [0.85, 0.92, 0.95], { soft: 0.024, mat: S.ceramic });
+  L.cyl(u - 0.085, d, 1.05, 1.6, 0.004, 0.004, [0.8, 0.9, 0.95], 5);
 }
 function wheelchair(L: Local, u: number, d: number): void {
-  for (const du of [-0.3, 0.3]) L.cyl(u + du, d, 0, 0.6, 0.3, 0.3, COL.dark, 10);
-  L.box(u - 0.27, u + 0.27, 0.45, 0.5, d - 0.25, d + 0.2, COL.dark);
-  L.box(u - 0.27, u + 0.27, 0.5, 0.95, d + 0.18, d + 0.22, COL.dark);
-  L.box(u - 0.3, u + 0.3, 0.62, 0.66, d - 0.25, d + 0.2, C.steel);
+  L.b.hide(() => L.box(u - 0.27, u + 0.27, 0.3, 0.95, d - 0.25, d + 0.2, COL.dark));
+  L.prop('wheelchair_01', u, d, 0, L.turn(180 + (at01(u, d) - 0.5) * 34));
   L.solid(u - 0.35, u + 0.35, 0, 0.9, d - 0.3, d + 0.25);
 }
 function cylinder(L: Local, u: number, d: number): void {
@@ -872,34 +917,41 @@ function cylinder(L: Local, u: number, d: number): void {
   L.cyl(u, d, 1.38, 1.46, 0.03, 0.03, C.steel, 5);
 }
 function plant(L: Local, u: number, d: number): void {
-  L.cyl(u, d, 0, 0.4, 0.2, 0.25, C.cream, 8);
-  L.cyl(u, d, 0.4, 1.2, 0.35, 0.05, COL.green, 7);
+  L.b.hide(() => L.box(u - 0.2, u + 0.2, 0, 0.7, d - 0.2, d + 0.2, COL.green));
+  const q = L.pt(u, d), big = at01(q.x, q.z) < 0.55;
+  L.prop(big ? 'potted_plant_01' : 'potted_plant_02', u, d, 0, L.turn(at01(q.z, q.x) * 360), 0, big ? 1.35 : 0.95);
 }
-function clock(fr: WallFrame, a: number, y = 2.25): void { fr.cyl(a, 0.03, y, y + 0.01, 0.15, 0.15, COL.white, 12); fr.box(a - 0.005, a + 0.005, y - 0.1, y + 0.1, 0.03, 0.045, COL.dark); }
+function clock(fr: WallFrame, a: number, y = 2.25): void { fr.prop('wall_clock', a, 0.025, y - 0.16); }
 function crucifix(fr: WallFrame, a: number, y = 2.35): void { fr.box(a - 0.02, a + 0.02, y - 0.22, y + 0.12, 0, 0.03, COL.woodDark); fr.box(a - 0.1, a + 0.1, y - 0.01, y + 0.03, 0, 0.03, COL.woodDark); }
-function tv(fr: WallFrame, a: number, y = 1.95, w = 0.7): void { fr.box(a - w / 2, a + w / 2, y - w * 0.29, y + w * 0.29, 0.02, 0.07, COL.dark); fr.box(a - w / 2 + 0.03, a + w / 2 - 0.03, y - w * 0.29 + 0.03, y + w * 0.29 - 0.03, 0.07, 0.072, [0.05, 0.06, 0.07]); }
+function tv(fr: WallFrame, a: number, y = 1.95, w = 0.7): void { fr.box(a - w / 2, a + w / 2, y - w * 0.29, y + w * 0.29, 0.03, 0.08, COL.dark, { soft: 0.012, mat: S.paint }); fr.box(a - 0.1, a + 0.1, y - 0.1, y + 0.1, 0, 0.04, COL.metal); fr.box(a - w / 2 + 0.02, a + w / 2 - 0.02, y - w * 0.29 + 0.03, y + w * 0.29 - 0.02, 0.08, 0.083, [0.03, 0.035, 0.04], { mat: S.ceramic }); }
 function noticeBoard(fr: WallFrame, a: number, rng: Rng): void {
   fr.box(a - 0.5, a + 0.5, 1.3, 1.95, 0, 0.02, [0.62, 0.48, 0.32]);
   for (let k = 0; k < 6; k++) { const x = a - 0.4 + rng.next() * 0.7, y = 1.38 + rng.next() * 0.45; fr.box(x, x + 0.15, y, y + 0.18, 0.02, 0.025, rng.pick([COL.white, [0.95, 0.9, 0.5] as RGB, [0.9, 0.7, 0.7] as RGB])); }
 }
-function radiatorCover(fr: WallFrame, a0: number, a1: number): void { fr.box(a0, a1, 0.12, 0.6, 0, 0.12, [0.9, 0.9, 0.88]); }
+function radiatorCover(fr: WallFrame, a0: number, a1: number): void { for (let a = a0; a < a1 - 0.05; a += 0.075) fr.box(a, a + 0.06, 0.12, 0.6, 0.03, 0.12, [0.9, 0.9, 0.88], { soft: 0.025 }); }
 
 /** Il letto articolato di degenza, con la testata contro il muro di destra (+u). */
 function bedUnit(L: Local, d: number, made: boolean, rng: Rng): void {
   const W = L.W, u = W - 1.15;
   const right = new WallFrame(L, 'right');
-  L.sbox(u - 1.0, u + 1.05, 0.2, 0.55, d - 0.46, d + 0.46, C.steel);
+  L.b.hide(() => L.sbox(u - 1.0, u + 1.05, 0.2, 0.55, d - 0.46, d + 0.46, C.steel));
+  // telaio: due longheroni, rete, colonne di sollevamento
+  for (const q of [-0.4, 0.4]) L.box(u - 1.0, u + 1.05, 0.4, 0.47, d + q - 0.03, d + q + 0.03, C.steel, { mat: S.metal });
+  L.box(u - 0.98, u + 1.0, 0.49, 0.55, d - 0.44, d + 0.44, [0.42, 0.45, 0.48], { mat: S.metal });
+  for (const q of [-0.55, 0.55]) L.box(u + q - 0.06, u + q + 0.06, 0.2, 0.5, d - 0.1, d + 0.1, C.grey, { soft: 0.02 });
+  L.box(u - 0.95, u + 0.95, 0.17, 0.23, d - 0.32, d + 0.32, C.grey, { soft: 0.02 });
   for (const [du, dd] of [[-0.95, -0.4], [0.95, -0.4], [-0.95, 0.4], [0.95, 0.4]]) { L.box(u + du - 0.03, u + du + 0.03, 0.08, 0.2, d + dd - 0.03, d + dd + 0.03, C.steel); L.cyl(u + du, d + dd, 0, 0.08, 0.05, 0.05, COL.dark, 6); }
-  L.box(u - 0.98, u + 1.0, 0.55, 0.68, d - 0.45, d + 0.45, COL.sheet);
-  L.box(u + 0.7, u + 0.98, 0.68, 0.8, d - 0.3, d + 0.3, COL.white);
-  if (made) L.box(u - 0.98, u + 0.55, 0.68, 0.72, d - 0.47, d + 0.47, COL.blanket);
-  else { L.box(u - 0.98, u + 0.2, 0.68, 0.74, d - 0.47, d + 0.47, COL.blanket); L.box(u - 0.6, u + 0.5, 0.68, 0.72, d - 0.2, d + 0.5, shade(COL.blanket, 0.9)); }
-  L.box(u + 1.0, u + 1.08, 0.2, 1.05, d - 0.48, d + 0.48, C.steel);
-  L.box(u - 1.05, u - 0.98, 0.2, 0.85, d - 0.48, d + 0.48, C.steel);
+  L.box(u - 0.98, u + 1.0, 0.54, 0.69, d - 0.45, d + 0.45, COL.sheet, { soft: 0.055 });
+  L.box(u + 0.6, u + 0.98, 0.67, 0.81, d - 0.31, d + 0.31, COL.white, { soft: 0.068, mat: S.fabric });
+  if (made) { L.box(u - 0.995, u + 0.45, 0.5, 0.715, d - 0.475, d + 0.475, COL.blanket, { soft: 0.06 }); L.box(u + 0.3, u + 0.55, 0.56, 0.728, d - 0.482, d + 0.482, COL.sheet, { soft: 0.06 }); }
+  else { L.box(u - 0.995, u + 0.15, 0.48, 0.735, d - 0.48, d + 0.48, COL.blanket, { soft: 0.07 }); L.box(u - 0.6, u + 0.4, 0.42, 0.75, d - 0.1, d + 0.5, shade(COL.blanket, 0.9), { soft: 0.08, mat: S.fabric }); }
+  L.box(u + 1.02, u + 1.07, 0.45, 1.05, d - 0.48, d + 0.48, C.cream, { soft: 0.024 });
+  L.box(u - 1.06, u - 1.01, 0.45, 0.85, d - 0.48, d + 0.48, C.cream, { soft: 0.024 });
+  for (const [e, h] of [[1.045, 1.09], [-1.035, 0.89]] as const) L.box(u + e - 0.02, u + e + 0.02, h - 0.05, h, d - 0.4, d + 0.4, COL.metal, { soft: 0.019 });
   // sponde
-  for (const s of [-1, 1]) L.box(u - 0.3, u + 0.75, 0.72, 0.76, d + s * 0.47 - 0.01, d + s * 0.47 + 0.01, C.steel);
+  for (const s of [-1, 1]) { for (const h of [0.78, 0.92]) L.box(u - 0.3, u + 0.75, h - 0.013, h + 0.013, d + s * 0.495 - 0.013, d + s * 0.495 + 0.013, COL.metal, { soft: 0.012 }); for (let k = 0; k < 4; k++) L.cyl(u - 0.25 + k * 0.32, d + s * 0.495, 0.46, 0.92, 0.01, 0.01, COL.metal, 6); }
   // trave testaletto: ossigeno, vuoto, luce di lettura, pera di chiamata
-  right.box(d - 0.85, d + 0.85, 1.35, 1.6, 0, 0.12, [0.86, 0.86, 0.82]);
+  right.box(d - 0.85, d + 0.85, 1.35, 1.6, 0, 0.12, [0.86, 0.86, 0.82], { soft: 0.025 });
   right.box(d - 0.6, d - 0.5, 1.42, 1.52, 0.12, 0.15, C.o2);
   right.box(d - 0.4, d - 0.3, 1.42, 1.52, 0.12, 0.15, C.yellow);
   right.box(d + 0.35, d + 0.75, 1.5, 1.58, 0.12, 0.14, [1, 0.9, 0.7], { emit: 1 });
@@ -909,26 +961,27 @@ function bedUnit(L: Local, d: number, made: boolean, rng: Rng): void {
   // flussimetro dell'ossigeno con il gorgogliatore
   right.cyl(d - 0.55, 0.2, 1.2, 1.4, 0.04, 0.04, [0.8, 0.95, 1], 6);
   // comodino con il servitore, monitor sull'asta, sedia per i parenti
-  L.sbox(W - 0.55, W - 0.08, 0, 0.78, d + 0.58, d + 1.05, C.cream);
-  L.box(W - 0.5, W - 0.13, 0.4, 0.42, d + 1.05, d + 1.06, C.steel);
+  L.b.hide(() => L.sbox(W - 0.55, W - 0.08, 0, 0.78, d + 0.58, d + 1.05, C.cream));
+  L.prop('painted_wooden_nightstand', W - 0.32, d + 0.815, 0, L.nU(-1), 0.5, 0.78, 0.48);
+  if (at01(L.r.x0, d) < 0.5) L.prop('potted_plant_04', W - 0.22, d + 0.66, 0.78, L.nU(-1), 0, 0.2);
   L.cyl(W - 0.3, d + 0.8, 0.78, 0.92, 0.04, 0.035, [0.75, 0.85, 0.95], 8);
   L.box(u - 0.55, u - 0.5, 0, 0.9, d + 0.6, d + 0.65, C.steel);
   L.box(u - 0.9, u - 0.1, 0.9, 0.93, d + 0.55, d + 0.95, C.laminate);
   ivPole(L, W - 0.35, d - 0.72);
-  L.box(W - 0.48, W - 0.22, 1.35, 1.6, d - 0.76, d - 0.68, COL.dark);
+  L.box(W - 0.48, W - 0.22, 1.35, 1.6, d - 0.76, d - 0.682, COL.dark, { soft: 0.018, mat: S.paint });
   L.box(W - 0.46, W - 0.24, 1.38, 1.57, d - 0.681, d - 0.679, [0.25, 0.85, 0.45], { emit: 1 });
   L.lamp(W - 0.35, d - 0.55, 1.5, [0.35, 0.9, 0.55], 0.12, 1.2, 'main');
   // binario della tenda separé, tenda raccolta
   L.box(u - 1.3, u + 1.15, 2.6, 2.63, d + 1.15, d + 1.18, C.steel);
-  L.box(u - 1.3, u - 1.1, 0.4, 2.6, d + 1.1, d + 1.22, rng.pick([[0.62, 0.72, 0.68], [0.7, 0.68, 0.55]] as RGB[]));
+  { const tc = rng.pick([[0.62, 0.72, 0.68], [0.7, 0.68, 0.55]] as RGB[]); for (let k = 0; k < 6; k++) L.box(u - 1.32 + k * 0.045, u - 1.26 + k * 0.045, 0.35 + 0.01 * (k % 2), 2.6, d + 1.1 + 0.02 * (k % 2), d + 1.2 + 0.02 * (k % 2), tc, { soft: 0.028, mat: S.fabric }); }
   void made;
 }
 
 /** Tappeto: bordo scuro e campo, appena sopra il pavimento (non blocca). */
 function rug(L: Local, u0: number, u1: number, d0: number, d1: number, field: RGB, border: RGB = shade(field, 0.55)): void {
-  L.box(u0, u1, 0.004, 0.014, d0, d1, border);
-  L.box(u0 + 0.12, u1 - 0.12, 0.014, 0.018, d0 + 0.12, d1 - 0.12, field);
-  if (u1 - u0 > 1.6 && d1 - d0 > 1.2) L.box(u0 + 0.3, u1 - 0.3, 0.018, 0.021, d0 + 0.3, d1 - 0.3, shade(field, 1.18));
+  L.box(u0, u1, 0.004, 0.014, d0, d1, border, { mat: S.fabric });
+  L.box(u0 + 0.12, u1 - 0.12, 0.014, 0.018, d0 + 0.12, d1 - 0.12, field, { mat: S.fabric });
+  if (u1 - u0 > 1.6 && d1 - d0 > 1.2) L.box(u0 + 0.3, u1 - 0.3, 0.018, 0.021, d0 + 0.3, d1 - 0.3, shade(field, 1.18), { mat: S.fabric });
 }
 const RUGS: RGB[] = [[0.5, 0.14, 0.12], [0.2, 0.28, 0.4], [0.32, 0.36, 0.22], [0.55, 0.42, 0.25], [0.35, 0.18, 0.3]];
 
@@ -966,8 +1019,9 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       fr.box(a0 - 0.02, a0 + run + 0.02, 0.86, 0.9, 0, 0.62, [0.4, 0.4, 0.42]);
       fr.box(a0 + 0.3, a0 + 0.9, 0.87, 0.91, 0.1, 0.5, C.steel);
       fr.cyl(a0 + 0.6, 0.08, 0.9, 1.15, 0.02, 0.02, C.steel, 6);
-      fr.box(a0, a0 + run, 1.5, 2.2, 0, 0.35, C.cream);
-      fr.box(a0 + 1.2, a0 + 1.7, 0.9, 1.2, 0.05, 0.4, COL.dark);
+      for (let k = 0, q = Math.max(1, Math.round(run / 0.55)); k < q; k++) fr.box(a0 + (k * run) / q + 0.003, a0 + ((k + 1) * run) / q - 0.003, 1.5, 2.2, 0, 0.35, C.cream, { soft: 0.012 });
+      fr.prop('tea_set_01', Math.min(a0 + run - 0.4, a0 + 2.65), 0.4, 0.9, 0.55);
+      fr.box(a0 + 1.2, a0 + 1.7, 0.9, 1.2, 0.05, 0.4, COL.dark, { soft: 0.02, mat: S.paint });
       fr.box(a0 + 1.22, a0 + 1.55, 0.95, 1.15, 0.4, 0.401, [0.1, 0.1, 0.1]);
       const ka = Math.min(a0 + run - 0.3, a0 + 2.1);
       fr.cyl(ka, 0.25, 0.9, 1.12, 0.09, 0.08, C.steel, 8);
@@ -978,10 +1032,12 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const ow = inner.find((w) => w !== cw);
       const fw = ow ? F(ow) : fr;
       const fa = ow ? usable(L, ow)[0] + 0.1 : Math.min(a1 - 1.3, a0 + run + 0.1);
-      fw.sbox(fa, fa + 0.65, 0, 1.85, 0, 0.65, COL.white);
-      fw.box(fa + 0.05, fa + 0.6, 1.0, 1.02, 0.65, 0.66, C.grey);
-      fw.sbox(fa + 0.75, fa + 1.2, 0, 1.0, 0, 0.4, COL.white);
-      fw.cyl(fa + 0.975, 0.2, 1.0, 1.42, 0.16, 0.16, [0.45, 0.65, 0.95], 10);
+      fw.sbox(fa, fa + 0.65, 0, 1.85, 0, 0.6, COL.white, { soft: 0.03 });
+      fw.box(fa + 0.005, fa + 0.645, 0.05, 1.18, 0.6, 0.655, COL.white, { soft: 0.022 });
+      fw.box(fa + 0.005, fa + 0.645, 1.2, 1.845, 0.6, 0.655, COL.white, { soft: 0.022 });
+      for (const q of [0.85, 1.25]) fw.box(fa + 0.05, fa + 0.08, q, q + 0.25, 0.65, 0.69, COL.metal, { soft: 0.012 });
+      fw.sbox(fa + 0.75, fa + 1.2, 0, 1.0, 0, 0.4, COL.white, { soft: 0.025 });
+      fw.box(fa + 0.815, fa + 1.135, 1.0, 1.42, 0.04, 0.36, [0.45, 0.65, 0.95], { soft: 0.12, mat: S.ceramic });
       const w = fw.obj('water', fa + 0.975, 1.1, 0.2, 0.35);
       b.h.sources.water.push(w.id);
       // tavolo con le sedie e la stella di Natale
@@ -989,8 +1045,8 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         const tc = W / 2, td = D / 2 + 0.2;
         table(near, tc - 0.6, tc + 0.6, td - 0.4, td + 0.4);
         for (const [a, bb, back] of [[tc - 0.35, td - 0.65, false], [tc + 0.35, td - 0.65, false], [tc - 0.35, td + 0.65, true], [tc + 0.35, td + 0.65, true]] as const) chair(near, a, bb, !back);
-        near.box(tc - 0.1, tc + 0.1, 0.74, 0.9, td - 0.1, td + 0.1, [0.8, 0.2, 0.15]);
-        near.box(tc - 0.14, tc + 0.14, 0.88, 1.0, td - 0.14, td + 0.14, [0.75, 0.1, 0.1]);
+        near.prop('potted_plant_04', tc, td, 0.74, 0, 0.3);
+        near.prop('clipboard', tc + 0.35, td + 0.12, 0.74);
       }
       // bacheca e calendario dell'Avvento accanto alla porta
       const sp = nearSpans.sort((x, y) => (y[1] - y[0]) - (x[1] - x[0]))[0];
@@ -1017,7 +1073,7 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         shelving(fr, a0, a1, 0.55, 4, (k, _j, a, aa) => {
           if (drng.chance(0.15)) return;
           const y0 = 0.15 + k * 0.6, n = drng.int(2, 5);
-          for (let q = 0; q < n; q++) fr.box(a, aa, y0 + q * 0.08, y0 + q * 0.08 + 0.075, 0.06, 0.5, drng.pick(piles));
+          for (let q = 0; q < n; q++) fr.box(a, aa, y0 + q * 0.08, y0 + q * 0.08 + 0.075, 0.06, 0.5, drng.pick(piles), { soft: 0.034, mat: S.fabric });
         });
         const o = fr.obj('linen', (a0 + a1) / 2, 1.1, 0.4, 0.6);
         if (!first) { first = o; b.h.sources.linen.push(o.id); }
@@ -1026,8 +1082,8 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         const cu = W / 2, cd = Math.min(D - 1.6, D / 2 + 0.4);
         L.box(cu - 0.45, cu + 0.45, 0.85, 0.88, cd - 0.4, cd + 0.4, C.steel);
         for (const sx of [-0.4, 0.4]) L.box(cu + sx - 0.02, cu + sx + 0.02, 0, 0.88, cd - 0.4, cd + 0.4, C.steel);
-        L.box(cu - 0.4, cu - 0.02, 0.2, 0.85, cd - 0.35, cd + 0.35, C.bag);
-        L.box(cu + 0.02, cu + 0.4, 0.2, 0.85, cd - 0.35, cd + 0.35, C.bagW);
+        L.box(cu - 0.4, cu - 0.02, 0.2, 0.85, cd - 0.35, cd + 0.35, C.bag, { soft: 0.14, mat: S.fabric });
+        L.box(cu + 0.02, cu + 0.4, 0.2, 0.85, cd - 0.35, cd + 0.35, C.bagW, { soft: 0.14, mat: S.fabric });
         L.solid(cu - 0.45, cu + 0.45, 0, 0.9, cd - 0.4, cd + 0.4);
       }
       L.lamps(0.7, [0.95, 0.98, 1]);
@@ -1035,8 +1091,9 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
     }
     case 'bath': {
       const tiles: RGB = [0.8, 0.86, 0.88];
+      { const [ea] = usable(L, 'left'); left.prop('plastic_broom', ea + 0.1, 0.16); left.prop('multi_cleaner_5_litre', ea + 0.42, 0.12); left.prop('bleach_bottle', ea + 0.62, 0.1); }
       // piastrelle sul muro della porta, interrotte dalla porta
-      for (const [a, c] of [[0, du[0]], [du[1], W]] as [number, number][]) if (c - a > 0.05) near.box(a, c, 0, 1.5, 0, 0.02, tiles);
+      for (const [a, c] of [[0, du[0]], [du[1], W]] as [number, number][]) if (c - a > 0.05) near.box(a, c, 0, 1.5, 0, 0.02, tiles, { mat: S.tile });
       const cabinsOn: WallName | null = W >= 4.0 && D >= 4.5 && !L.isExt('far') ? 'far' : D >= 5 && W >= 2.8 ? (inner.find((w) => w === 'right' || w === 'left') ?? null) : null;
       const sinkWall: WallName | undefined = inner.find((w) => w !== cabinsOn && w !== 'far') ?? inner.find((w) => w !== cabinsOn);
       if (cabinsOn === 'far') {
@@ -1091,7 +1148,7 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       else { batWall = inner[0] ?? 'far'; batA = usable(L, batWall)[0] + 0.45; }
       const bw = F(batWall);
       const bb0 = 0;
-      bw.sbox(batA - 0.4, batA + 0.4, 0, 1.25, bb0, bb0 + 0.5, [0.48, 0.5, 0.52]);
+      bw.sbox(batA - 0.4, batA + 0.4, 0, 1.25, bb0, bb0 + 0.5, [0.48, 0.5, 0.52], { mat: S.metal });
       for (let k = 0; k < 5; k++) bw.box(batA - 0.35, batA + 0.35, 0.1 + k * 0.23, 0.3 + k * 0.23, bb0 + 0.5, bb0 + 0.51, [0.4, 0.42, 0.44]);
       bw.sign(batA, 1.42, 0.6, 0.14, { it: 'Pile e batterie', en: 'Batteries' }, 'ward');
       const bt = bw.obj('batteries', batA, 1.0, bb0 + 0.45, 0.4);
@@ -1105,7 +1162,13 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         shelving(fr, a0, a1, 0.6, 4, (k, _j, a, aa) => {
           if (drng.chance(0.2)) return;
           const y0 = 0.16 + k * 0.6;
-          fr.box(a, aa, y0, y0 + drng.range(0.18, 0.42), 0.05, drng.range(0.35, 0.55), drng.pick([C.box, C.box, C.blueBox, COL.white, [0.75, 0.3, 0.25] as RGB]));
+          const h = drng.range(0.18, 0.42), dd = drng.range(0.35, 0.55), col = drng.pick([C.box, C.box, C.blueBox, COL.white, [0.75, 0.3, 0.25] as RGB]);
+          L.b.hide(() => fr.box(a, aa, y0 - 0.01, y0 - 0.01 + h, 0.05, dd, col));
+          const mid = (a + aa) / 2, wd = aa - a;
+          if (col === C.box) fr.prop('cardboard_box_01', mid, 0.31, y0 - 0.01, wd * 0.95, h, 0.42, false, 0.85 + 0.3 * at01(a, y0));
+          else if (col === C.blueBox) fr.prop('plastic_crate_02', mid, 0.3, y0 - 0.01, wd, Math.min(h, 0.28), 0.42);
+          else if (col === COL.white) { fr.prop('multi_cleaner_5_litre', mid - 0.09, 0.32, y0 - 0.01); fr.prop('multi_cleaner_bottle', mid + 0.1, 0.36, y0 - 0.01); fr.prop('bleach_bottle', mid + 0.1, 0.22, y0 - 0.01); }
+          else fr.prop('medical_box', mid, 0.32, y0 - 0.01, wd * 0.95, 0.1, 0.27);
         }, 2.1);
       }
       // al centro: carrozzine in fila, aste per flebo, bombole su un carrello
@@ -1113,6 +1176,7 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         const cu = W / 2;
         wheelchair(L, cu - 0.4, D - 1.4);
         if (W > 3.6) wheelchair(L, cu + 0.45, D - 1.45);
+        far.prop('vintage_crutches_01', Math.min(W - 0.4, cu + 1.05), 0.2);
         for (let k = 0; k < 3; k++) ivPole(L, cu - 0.6 + k * 0.18, Math.max(2.2, D / 2 - 0.4));
         for (let k = 0; k < 4; k++) cylinder(L, cu - 0.4 + k * 0.26, Math.max(2.6, D / 2 + 0.3));
         L.box(cu - 0.55, cu + 0.55, 0.6, 0.64, Math.max(2.45, D / 2 + 0.15), Math.max(2.75, D / 2 + 0.45), C.steel);
@@ -1123,8 +1187,11 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
     case 'er': {
       // ambulatorio: lettino al centro, lampada scialitica, armadi a vetri, carrello delle urgenze
       const cu = W / 2, cd = D / 2 + 0.3;
-      L.sbox(cu - 0.35, cu + 0.35, 0, 0.75, cd - 1.0, cd + 1.0, C.steel);
-      L.box(cu - 0.35, cu + 0.35, 0.75, 0.85, cd - 1.0, cd + 1.0, [0.35, 0.45, 0.55]);
+      L.b.hide(() => L.sbox(cu - 0.35, cu + 0.35, 0, 0.75, cd - 1.0, cd + 1.0, C.steel));
+      for (const q of [-0.85, 0.85]) for (const w of [-0.3, 0.3]) L.box(cu + w - 0.025, cu + w + 0.025, 0, 0.74, cd + q - 0.025, cd + q + 0.025, COL.metal);
+      L.box(cu - 0.34, cu + 0.34, 0.66, 0.74, cd - 0.98, cd + 0.98, COL.metal); L.box(cu - 0.31, cu + 0.31, 0.2, 0.23, cd - 0.86, cd + 0.86, COL.metal);
+      L.box(cu - 0.3, cu + 0.3, 0.42, 0.66, cd - 0.5, cd + 0.5, C.cream, { soft: 0.012 });
+      L.box(cu - 0.35, cu + 0.35, 0.74, 0.85, cd - 1.0, cd + 1.0, [0.35, 0.45, 0.55], { soft: 0.045, mat: S.leather });
       L.box(cu - 0.32, cu + 0.32, 0.85, 0.86, cd - 0.8, cd + 1.0, COL.white);
       L.cyl(cu, cd, CEIL - 0.6, CEIL - 0.42, 0.4, 0.3, COL.white, 12);
       L.cyl(cu, cd, CEIL - 0.42, CEIL, 0.02, 0.02, C.steel, 5);
@@ -1142,7 +1209,8 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const o2 = 0;
       fr2.sbox(a2, a2 + 0.6, 0, 1.0, o2, o2 + 0.5, [0.75, 0.12, 0.1]);
       for (let k = 0; k < 4; k++) fr2.box(a2 + 0.02, a2 + 0.58, 0.12 + k * 0.22, 0.3 + k * 0.22, o2 + 0.5, o2 + 0.51, [0.6, 0.1, 0.08]);
-      fr2.box(a2 + 0.1, a2 + 0.5, 1.0, 1.2, o2 + 0.05, o2 + 0.4, [0.85, 0.7, 0.15]);
+      fr2.box(a2 + 0.1, a2 + 0.5, 1.0, 1.2, o2 + 0.05, o2 + 0.4, [0.85, 0.7, 0.15], { soft: 0.03 });
+      fr2.prop('medical_box', a2 + 1.12, o2 + 0.2, 0.9, 0.42);
       fr2.box(a2 + 0.12, a2 + 0.28, 1.08, 1.18, o2 + 0.4, o2 + 0.401, [0.2, 0.9, 0.4], { emit: 1 });
       fr2.sbox(a2 + 0.8, a2 + 1.5, 0, 0.9, o2, o2 + 0.5, C.cream);
       const bt = fr2.obj('batteries', a2 + 1.15, 0.95, o2 + 0.4, 0.35);
@@ -1156,16 +1224,19 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       // studio medico: scrivania rivolta alla porta, libreria su un muro interno, tappeto, diafanoscopio
       const cu = W / 2, cd = Math.min(D - 1.4, D * 0.6);
       rug(L, cu - 1.3, cu + 1.3, cd - 1.6, cd + 1.1, drng.pick(RUGS));
-      table(near, cu - 0.8, cu + 0.8, cd - 0.4, cd + 0.4, 0.75, COL.woodDark);
-      near.box(cu - 0.25, cu + 0.25, 0.75, 1.1, cd + 0.2, cd + 0.25, COL.dark);
-      near.box(cu - 0.22, cu + 0.22, 0.78, 1.07, cd + 0.19, cd + 0.2, [0.4, 0.55, 0.65], { emit: 1 });
-      chair(near, cu, cd + 0.75, false, COL.dark);
+      table(near, cu - 0.8, cu + 0.8, cd - 0.4, cd + 0.4, 0.75, COL.woodDark, 'metal_office_desk');
+      near.prop('desk_lamp_arm_01', cu + 0.62, cd - 0.1, 0.75, 0, 0.62, 0, true);
+      near.prop('clipboard', cu - 0.5, cd + 0.05, 0.75, 0, 0, 0, true); near.prop('binder_notebook', cu + 0.2, cd - 0.2, 0.75, 0.45, 0, 0, true);
+      near.box(cu - 0.25, cu + 0.25, 0.8, 1.12, cd - 0.05, cd, COL.dark, { soft: 0.012, mat: S.paint });
+      near.box(cu - 0.04, cu + 0.04, 0.75, 0.85, cd - 0.05, cd - 0.02, COL.dark);
+      near.box(cu - 0.23, cu + 0.23, 0.82, 1.1, cd, cd + 0.002, [0.4, 0.55, 0.65], { emit: 1 });
+      chair(near, cu, cd + 0.8, false, COL.dark, 'modern_arm_chair_01', 0.95);
       chair(near, cu - 0.4, cd - 0.75, true);
       chair(near, cu + 0.4, cd - 0.75, true);
       const bw2 = inner.find((w) => w !== 'far') ?? inner[0];
       if (bw2) {
         const fr = F(bw2), [a0, a1] = usable(L, bw2);
-        shelving(fr, a0, Math.min(a1, a0 + 2.6), 0.4, 5, (k, _j, a, aa) => { if (drng.chance(0.7)) fr.box(a, aa, 0.16 + k * 0.46, 0.16 + k * 0.46 + drng.range(0.22, 0.32), 0.03, 0.3, drng.pick([COL.woodDark, COL.blue, COL.red, [0.3, 0.3, 0.32] as RGB])); }, 2.1, COL.woodDark);
+        shelving(fr, a0, Math.min(a1, a0 + 2.6), 0.4, 5, (k, _j, a, aa) => { if (drng.chance(0.7)) fr.box(a, aa, 0.15 + k * 0.475, 0.15 + k * 0.475 + drng.range(0.22, 0.32), 0.03, 0.3, drng.pick([COL.woodDark, COL.blue, COL.red, [0.3, 0.3, 0.32] as RGB]), { books: fr.along }); }, 2.1, COL.woodDark);
       }
       const lw = inner.find((w) => w !== bw2);
       if (lw) { const fr = F(lw), [a0, a1] = usable(L, lw); fr.box((a0 + a1) / 2 - 0.6, (a0 + a1) / 2 + 0.6, 1.3, 1.8, 0, 0.05, [0.85, 0.9, 0.95], { emit: 1 }); }
@@ -1180,8 +1251,8 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const bw = Math.min(1.9, (W - 1.6) / 2);
       for (let k = 0; k < rows; k++) for (const u of [0.5, W - 0.5 - bw]) {
         const d = 1.6 + k * 1.05;
-        L.sbox(u, u + bw, 0, 0.45, d, d + 0.42, COL.woodDark);
-        L.box(u, u + bw, 0.45, 0.9, d + 0.38, d + 0.43, COL.woodDark);
+        L.b.hide(() => { L.sbox(u, u + bw, 0, 0.45, d, d + 0.42, COL.woodDark); L.box(u, u + bw, 0.45, 0.9, d + 0.38, d + 0.43, COL.woodDark); });
+        L.prop('painted_wooden_bench', u + bw / 2, d + 0.21, 0, L.nD(1), bw, 0.9, 0.46);
         L.box(u, u + bw, 0.15, 0.22, d + 0.55, d + 0.7, COL.woodDark);
       }
       rug(L, W / 2 - 0.45, W / 2 + 0.45, 1.0, D - 1.2, [0.55, 0.1, 0.1], [0.75, 0.6, 0.2]);
@@ -1225,7 +1296,7 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
         L.sbox(u, u + 0.5, 0, 0.04, d0, d1, col);
         for (const uu of [u, u + 0.46]) for (const dd of [d0, d1 - 0.04]) L.box(uu, uu + 0.04, 0, 2.1, dd, dd + 0.04, col);
         for (let k = 0; k < 5; k++) L.box(u, u + 0.5, 0.12 + k * 0.48, 0.15 + k * 0.48, d0, d1, col);
-        for (let k = 0; k < 4; k++) for (let dd = d0 + 0.1; dd < d1 - 0.15; dd += 0.32) if (drng.chance(0.8)) L.box(u + 0.04, u + 0.46, 0.15 + k * 0.48, 0.15 + k * 0.48 + drng.range(0.25, 0.33), dd, dd + 0.08, wood ? drng.pick([[0.75, 0.62, 0.42], [0.3, 0.4, 0.6], [0.55, 0.2, 0.18]] as RGB[]) : drng.pick([COL.white, [0.9, 0.85, 0.6] as RGB, [0.6, 0.75, 0.85] as RGB]));
+        for (let k = 0; k < 4; k++) for (let dd = d0 + 0.1; dd < d1 - 0.15; dd += 0.32) if (drng.chance(0.8)) L.box(u + 0.04, u + 0.46, 0.15 + k * 0.48, 0.15 + k * 0.48 + drng.range(0.25, 0.33), dd, dd + (wood ? 0.29 : 0.08), wood ? drng.pick([[0.75, 0.62, 0.42], [0.3, 0.4, 0.6], [0.55, 0.2, 0.18]] as RGB[]) : drng.pick([COL.white, [0.9, 0.85, 0.6] as RGB, [0.6, 0.75, 0.85] as RGB]), wood ? { books: L.dw.axis === 'x' ? 'z' : 'x' } : { soft: 0.006 });
         L.solid(u, u + 0.5, 0, 2.1, d0, d1);
       }
       if (!wood && nearSpans[0]) { const a = nearSpans[0][0] + 0.1; near.sbox(a, a + 0.6, 0, 1.8, 0, 0.6, COL.white); near.box(a + 0.05, a + 0.55, 1.0, 1.75, 0.6, 0.61, [0.7, 0.85, 0.95]); }
@@ -1236,9 +1307,9 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const c: RGB = drng.pick([[0.5, 0.6, 0.7], [0.55, 0.62, 0.5], [0.65, 0.6, 0.55]] as RGB[]);
       for (const w of inner.filter((x) => x !== 'far')) {
         const fr = F(w), [a0, a1] = usable(L, w);
-        fr.sbox(a0, a1, 0, 1.95, 0, 0.5, c);
+        fr.sbox(a0, a1, 0, 1.95, 0, 0.5, c, { mat: S.metal });
         for (let a = a0; a < a1; a += 0.4) { fr.box(a + 0.005, a + 0.01, 0.08, 1.88, 0.5, 0.505, shade(c, 0.55)); fr.box(a + 0.15, a + 0.25, 1.6, 1.64, 0.5, 0.505, shade(c, 0.4)); }
-        if (drng.chance(0.5)) { const a = a0 + 0.4 * drng.int(0, Math.max(0, Math.floor((a1 - a0) / 0.4) - 1)); fr.box(a + 0.02, a + 0.38, 0.1, 1.85, 0.5, 0.9, shade(c, 0.85)); }
+        if (drng.chance(0.5)) { const a = a0 + 0.4 * drng.int(0, Math.max(0, Math.floor((a1 - a0) / 0.4) - 1)); fr.box(a + 0.02, a + 0.38, 0.1, 1.85, 0.5, 0.9, shade(c, 0.85), { mat: S.metal }); }
       }
       if (D > 3.5) L.sbox(W / 2 - 0.2, W / 2 + 0.2, 0, 0.45, 1.8, D - 1.2, COL.wood);
       L.lamps(0.65, [0.95, 0.98, 1]);
@@ -1250,18 +1321,18 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const n = Math.max(1, Math.min(4, Math.floor((a1 - a0) / 0.9)));
       for (let k = 0; k < n; k++) {
         const a = a0 + k * 0.9;
-        fr.sbox(a, a + 0.8, 0, 1.1, 0, 0.8, COL.white);
-        fr.cyl(a + 0.4, 0.81, 0.35, 0.37, 0.27, 0.27, COL.dark, 12);
+        fr.sbox(a, a + 0.8, 0, 1.1, 0, 0.8, COL.white, { soft: 0.03 });
+        for (const [r, c, bb] of [[0.29, COL.metal, 0.8], [0.23, [0.1, 0.12, 0.14] as RGB, 0.815]] as const) fr.box(a + 0.4 - r, a + 0.4 + r, 0.52 - r, 0.52 + r, bb - 0.03, bb + 0.03, c, { soft: 0.4, mat: c === COL.metal ? S.metal : S.ceramic, disc: true });
         fr.box(a + 0.1, a + 0.7, 0.95, 1.05, 0.8, 0.81, [0.3, 0.6, 0.9], { emit: 1 });
       }
       const tw = inner.find((w) => w !== mw);
       const tf = tw ? F(tw) : near;
       const [t0, t1] = tw ? usable(L, tw) : (nearSpans[0] ?? [0.2, 1.4]);
-      table(tf, t0 + 0.1, Math.min(t1, t0 + 2.0), tw ? 0.1 : 0.2, tw ? 0.8 : 0.9, 0.9, C.steel);
-      for (let k = 0; k < 4; k++) tf.box(t0 + 0.2 + k * 0.4, t0 + 0.5 + k * 0.4, 0.9, 0.98 + (k % 2) * 0.06, tw ? 0.2 : 0.3, tw ? 0.6 : 0.7, drng.pick([COL.sheet, COL.blanket]));
+      table(tf, t0 + 0.1, Math.min(t1, t0 + 2.0), tw ? 0.1 : 0.2, tw ? 0.8 : 0.9, 0.9, C.steel, '');
+      for (let k = 0; k < 4; k++) tf.box(t0 + 0.2 + k * 0.4, t0 + 0.5 + k * 0.4, 0.9, 0.98 + (k % 2) * 0.06, tw ? 0.2 : 0.3, tw ? 0.6 : 0.7, drng.pick([COL.sheet, COL.blanket]), { soft: 0.035 });
       const o = tf.obj('linen', t0 + 0.9, 1.1, tw ? 0.5 : 0.6, 0.6);
       b.h.sources.linen.push(o.id);
-      for (let k = 0; k < 3; k++) L.box(W / 2 - 0.3, W / 2 + 0.3, 0, 0.75, D / 2 - 0.9 + k * 0.6, D / 2 - 0.35 + k * 0.6, k % 2 ? C.bag : C.bagW);
+      for (let k = 0; k < 3; k++) L.box(W / 2 - 0.3, W / 2 + 0.3, 0, 0.75, D / 2 - 0.9 + k * 0.6, D / 2 - 0.35 + k * 0.6, k % 2 ? C.bag : C.bagW, { soft: 0.17, mat: S.fabric });
       L.solid(W / 2 - 0.3, W / 2 + 0.3, 0, 0.75, D / 2 - 0.9, D / 2 + 0.85);
       L.lamps(0.75, [0.95, 0.98, 1]);
       return;
@@ -1271,8 +1342,8 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       const pw2 = inner.includes('far') ? 'far' : inner[0] ?? 'far';
       const fr = F(pw2), [u0, u1] = usable(L, pw2);
       const a0 = pw2 === 'far' ? Math.max(0.3, (W - 3.4) / 2) : Math.max(u0, Math.min(u1 - 3.4, u0));
-      fr.sbox(a0, a0 + 3.4, 0.3, 2.3, 0, 0.38, [0.62, 0.64, 0.6]);
-      fr.box(a0 + 0.05, a0 + 3.35, 0.35, 2.25, 0.38, 0.4, [0.55, 0.57, 0.53]);
+      fr.sbox(a0, a0 + 3.4, 0.3, 2.3, 0, 0.38, [0.62, 0.64, 0.6], { mat: S.metal });
+      fr.box(a0 + 0.05, a0 + 3.35, 0.35, 2.25, 0.38, 0.4, [0.55, 0.57, 0.53], { mat: S.metal });
       fr.obj('breaker', a0 + 0.5, 1.45, 0.5, 0.16, 'main', 'breaker-main');
       FLOORS.forEach((ff, k) => fr.obj('breaker', a0 + 1.4 + k * 0.65, 1.45, 0.5, 0.14, String(ff), `breaker-${ff}`));
       fr.sign(a0 + 1.7, 2.5, 1.8, 0.24, { it: 'Quadro generale', en: 'Main panel' });
@@ -1280,7 +1351,7 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
       if (uw) {
         const f2 = F(uw), [b0, b1] = usable(L, uw);
         for (let k = 0; k < 3 && b0 + (k + 1) * 0.95 < b1; k++) {
-          f2.sbox(b0 + k * 0.95, b0 + k * 0.95 + 0.85, 0, 2.0, 0, 0.7, COL.dark);
+          f2.sbox(b0 + k * 0.95, b0 + k * 0.95 + 0.85, 0, 2.0, 0, 0.7, COL.dark, { mat: S.metal });
           f2.box(b0 + k * 0.95 + 0.3, b0 + k * 0.95 + 0.36, 1.6, 1.66, 0.7, 0.71, [0.2, 1, 0.3], { emit: 2 });
         }
       }
@@ -1300,6 +1371,46 @@ function furnish(b: Builder, r: Room, prng: Rng, drng: Rng): void {
     }
     default:
       L.lamps(0.6);
+  }
+}
+
+/** Le piccole cose che riempiono una stanza vissuta, lungo i tratti di muro rimasti liberi. Solo aspetto: non bloccano il passo. */
+const CLUTTER: Partial<Record<RoomKind, [string, number, number, number][]>> = (() => {
+  // modello, distanza dal muro, quota, altezza (0 = la sua)
+  const chair1: [string, number, number, number] = ['SchoolChair_01', 0.36, 0, 0.88], mono: [string, number, number, number] = ['plastic_monobloc_chair_01', 0.36, 0, 0];
+  const pic1: [string, number, number, number] = ['hanging_picture_frame_01', 0.02, 1.3, 0], pic2: [string, number, number, number] = ['hanging_picture_frame_02', 0.03, 1.45, 0];
+  const plant1: [string, number, number, number] = ['potted_plant_01', 0.36, 0, 1.3], plant2: [string, number, number, number] = ['potted_plant_02', 0.38, 0, 0.9];
+  const carton: [string, number, number, number] = ['cardboard_box_01', 0.3, 0, 0.38], crate: [string, number, number, number] = ['plastic_crate_02', 0.28, 0, 0], stool: [string, number, number, number] = ['metal_stool_01', 0.28, 0, 0.62];
+  const broom: [string, number, number, number] = ['plastic_broom', 0.3, 0, 0], jug: [string, number, number, number] = ['multi_cleaner_5_litre', 0.14, 0, 0], sign: [string, number, number, number] = ['WetFloorSign_01', 0.25, 0, 0], crutch: [string, number, number, number] = ['vintage_crutches_01', 0.14, 0, 0];
+  const work = [carton, crate, broom, jug, carton, stool, chair1, crate], calm = [pic1, chair1, plant1, pic2, plant2, mono];
+  return { patient: [pic2, chair1, crutch, plant2], vacant: [carton, mono, pic1, crutch], staff: [pic2, plant1, carton, stool], linen: work, storage: [crutch, ...work], er: [stool, pic2, crutch, chair1, plant2], office: [pic1, pic2, chair1, carton],
+    chapel: [plant1, pic1, plant2, pic1], pharmacy: [carton, stool, crate, carton, jug, pic2], archive: [carton, carton, stool, crate, carton, pic1], lockers: [mono, carton, crutch, broom, pic2, crate, stool], laundry: [jug, broom, crate, jug, sign, carton], waiting: calm, electrical: [carton, broom, crate, sign, stool], bath: [sign, jug] };
+})();
+function dressRoom(b: Builder, r: Room): void {
+  const L = new Local(b, r), kit = CLUTTER[r.kind];
+  if (!kit) return;
+  const door = b.h.doors.find((d) => d.room === r.id), dp = door ? doorPoint(door) : null;
+  const rd = (r as Room & { _door?: [number, number] })._door;
+  const things: Aabb[] = [];
+  for (const x of b.h.boxes) if (x.zone === r.zone && x.tess !== 1.2 && x.y1 - x.y0 > 0.04 && x.y0 < L.y + 2.1) things.push(x);
+  for (const w of b.h.windows) if (w.zone === r.zone) things.push(w.axis === 'x' ? { x0: w.a0, x1: w.a1, y0: w.y0, y1: w.y1, z0: w.at - 0.3, z1: w.at + 0.3 } : { x0: w.at - 0.3, x1: w.at + 0.3, y0: w.y0, y1: w.y1, z0: w.a0, z1: w.a1 });
+  for (const q of b.h.props) if (q.zone === r.zone) things.push({ x0: q.x - 0.3, x1: q.x + 0.3, y0: q.y, y1: q.y + 0.9, z0: q.z - 0.3, z1: q.z + 0.3 });
+  for (const s of b.h.solids) if (s.y0 < L.y + 1 && s.y1 > L.y + 0.3 && s.x1 - s.x0 < 6 && s.z1 - s.z0 < 6 && s.x0 > r.x0 + 0.05 && s.x1 < r.x1 - 0.05) things.push(s);
+  const spots: { fr: WallFrame; a: number; k: number }[] = [];
+  for (const w of ['left', 'right', 'far', 'near'] as WallName[]) { const fr = new WallFrame(L, w); for (let a = 0.6; a < fr.len - 0.5; a += 0.55) spots.push({ fr, a, k: at01(r.x0 + a * 3.1, r.z0, w.length + a) }); }
+  spots.sort((p, q) => p.k - q.k);
+  const max = Math.min(kit.length * 2, Math.max(2, Math.round((L.W * L.D) / 7)));
+  let n = 0;
+  for (const s of spots) {
+    if (n >= max) break;
+    const [m, off, y, h] = kit[n % kit.length], [u, d] = s.fr.ud(s.a, off), q = L.pt(u, d), hang = y > 1;
+    if (dp && Math.hypot(q.x - dp.x, q.z - dp.z) < 1.5) continue;
+    if (rd && !door && s.fr.w === 'near' && r.arch) continue;
+    const R = hang ? 0.4 : 0.38, bx: Aabb = { x0: q.x - R, x1: q.x + R, y0: L.y + (hang ? y : 0), y1: L.y + (hang ? y + 0.85 : 1), z0: q.z - R, z1: q.z + R };
+    if (things.some((t) => t.x0 < bx.x1 && t.x1 > bx.x0 && t.y0 < bx.y1 && t.y1 > bx.y0 && t.z0 < bx.z1 && t.z1 > bx.z0)) continue;
+    s.fr.prop(m, s.a, off, y, 0, h);
+    if (m === 'cardboard_box_01' && s.k * 97 % 1 < 0.5) s.fr.prop(m, s.a + 0.04, off, 0.37, 0, 0.32);
+    things.push(bx); n++;
   }
 }
 
@@ -1338,18 +1449,27 @@ function dayRoom(b: Builder, L: Local, drng: Rng, du: [number, number], inner: W
         const mid = (tvD + sofaD) / 2;
         rug(L, cu - 1.5, cu + 1.5, Math.min(tvD, sofaD) + 0.5, Math.max(tvD, sofaD) - 0.4, rugCol);
         L.sbox(cu - 0.8, cu + 0.8, 0, 0.5, tvD - 0.2, tvD + 0.2, COL.woodDark);
-        L.box(cu - 0.6, cu + 0.6, 0.5, 1.2, tvD - sgn * 0.02 - 0.03, tvD - sgn * 0.02 + 0.03, COL.dark);
-        L.box(cu - 0.56, cu + 0.56, 0.54, 1.16, tvD - sgn * 0.06 - 0.002, tvD - sgn * 0.06, [0.05, 0.06, 0.08]);
+        L.b.hide(() => L.box(cu - 0.4, cu + 0.4, 0.5, 1.1, tvD - 0.18, tvD + 0.18, COL.dark));
+        L.prop('Television_01', cu, tvD, 0.5, L.nD(tvFar ? -1 : 1), 0.8);
         const back = sofaD - sgn * 0.35;
+        L.b.hide(() => {
         L.sbox(cu - 1.15, cu + 1.15, 0.2, 0.45, Math.min(sofaD, back), Math.max(sofaD, back) + 0.0, C.sofa);
         L.box(cu - 1.15, cu + 1.15, 0.45, 0.92, Math.min(back, back - sgn * 0.18), Math.max(back, back - sgn * 0.18), C.sofa);
         for (const s of [-1, 1]) L.box(cu + s * 1.15 - 0.12, cu + s * 1.15 + 0.12, 0.2, 0.62, Math.min(sofaD, back) - 0.05, Math.max(sofaD, back) + 0.05, C.sofa);
+        });
+        const fur = at(['Sofa_01', 'sofa_02'], cu, mid);
+        L.prop(fur, cu, (sofaD + back) / 2 - sgn * 0.05, 0, L.nD(tvFar ? 1 : -1), 2.3, 0.92, 0.85);
+        if (fur === 'sofa_02') L.prop('throw_pillows_01', cu + 0.55, (sofaD + back) / 2, 0.42, L.nD(tvFar ? 1 : -1), 0.75);
         for (const s of (u1 - u0 >= 4.6 ? [-1, 1] : [1])) {
           const ax = cu + s * Math.min(1.75, (u1 - u0) / 2 - 0.45);
+          L.b.hide(() => {
           L.sbox(ax - 0.38, ax + 0.38, 0.2, 0.45, mid - 0.38, mid + 0.38, C.sofa2);
           L.box(ax + s * 0.3 - 0.08, ax + s * 0.3 + 0.08, 0.45, 0.95, mid - 0.38, mid + 0.38, C.sofa2);
+          });
+          L.prop(fur === 'Sofa_01' ? 'ArmChair_01' : 'modern_arm_chair_01', ax, mid, 0, L.nU(s > 0 ? -1 : 1), 0, 1.0);
         }
-        L.sbox(cu - 0.5, cu + 0.5, 0, 0.42, mid - 0.3, mid + 0.3, COL.wood);
+        L.b.hide(() => L.sbox(cu - 0.5, cu + 0.5, 0, 0.42, mid - 0.3, mid + 0.3, COL.wood));
+        L.prop('modern_coffee_table_01', cu, mid, 0, L.nU(1), 0.6, 0.42, 1.0);
         L.box(cu - 0.3, cu + 0.05, 0.42, 0.46, mid - 0.15, mid + 0.12, [0.2, 0.4, 0.25]);
         break;
       }
@@ -1358,14 +1478,15 @@ function dayRoom(b: Builder, L: Local, drng: Rng, du: [number, number], inner: W
         const n = Math.max(1, Math.floor((D - d0 - 0.8) / 2.3));
         for (let k = 0; k < n; k++) {
           const dd = D - 1.4 - k * 2.3;
-          L.sbox(cu - 0.55, cu + 0.55, 0.7, 0.74, dd - 0.4, dd + 0.4, COL.wood);
-          L.cyl(cu, dd, 0, 0.7, 0.05, 0.05, C.steel, 6);
+          L.b.hide(() => L.sbox(cu - 0.55, cu + 0.55, 0.7, 0.74, dd - 0.4, dd + 0.4, COL.wood));
+          L.prop('round_wooden_table_02', cu, dd, 0, L.nD(1), 1.05, 0.74, 0.95);
           for (const [da, db] of [[-0.3, -0.7], [0.3, -0.7], [-0.3, 0.7], [0.3, 0.7]]) {
-            L.box(cu + da - 0.2, cu + da + 0.2, 0.44, 0.48, dd + db - 0.2, dd + db + 0.2, C.sofa2);
-            L.box(cu + da - 0.2, cu + da + 0.2, 0.48, 0.9, dd + db + Math.sign(db) * 0.17, dd + db + Math.sign(db) * 0.21, C.sofa2);
+            L.b.hide(() => L.box(cu + da - 0.2, cu + da + 0.2, 0.44, 0.48, dd + db - 0.2, dd + db + 0.2, C.sofa2));
+            L.prop('dining_chair_02', cu + da, dd + db, 0, L.turn((db > 0 ? 180 : 0) + (at01(da + cu, db + dd) - 0.5) * 26));
+            L.b.hide(() => L.box(cu + da - 0.2, cu + da + 0.2, 0.48, 0.9, dd + db + Math.sign(db) * 0.17, dd + db + Math.sign(db) * 0.21, C.sofa2));
           }
           L.box(cu - 0.4, cu + 0.4, 0.74, 0.75, dd - 0.25, dd + 0.25, COL.white);
-          L.cyl(cu, dd, 0.75, 0.95, 0.04, 0.03, [0.8, 0.2, 0.15], 6);
+          L.prop('potted_plant_04', cu, dd, 0.75, L.nD(1), 0, 0.24);
         }
         break;
       }
@@ -1375,13 +1496,13 @@ function dayRoom(b: Builder, L: Local, drng: Rng, du: [number, number], inner: W
         if (side && inner.includes(side as WallName)) {
           const fr = new WallFrame(L, side as WallName);
           const a0 = Math.max(1.6, D / 2 - 1.2), a1 = Math.min(D - 0.3, a0 + 2.4);
-          shelving(fr, a0, a1, 0.35, 5, (k, _j, a, aa) => { if (drng.chance(0.75)) fr.box(a, aa, 0.16 + k * 0.46, 0.16 + k * 0.46 + drng.range(0.18, 0.3), 0.03, 0.28, drng.pick([COL.red, COL.blue, COL.green, COL.woodDark, [0.85, 0.8, 0.6] as RGB])); }, 2.0, COL.woodDark);
+          shelving(fr, a0, a1, 0.35, 5, (k, _j, a, aa) => { if (drng.chance(0.75)) fr.box(a, aa, 0.16 + k * 0.46, 0.16 + k * 0.46 + drng.range(0.18, 0.3), 0.03, 0.28, drng.pick([COL.red, COL.blue, COL.green, COL.woodDark, [0.85, 0.8, 0.6] as RGB]), { books: fr.along }); }, 2.0, COL.woodDark);
         } else {
           far.sbox(cu - 0.9, cu + 0.9, 0, 1.0, 0.05, 0.4, COL.woodDark);
         }
         const dd = Math.min(D - 1.6, D / 2 + 0.4);
         rug(L, cu - 1.1, cu + 1.1, dd - 1.0, dd + 1.0, drng.pick(RUGS));
-        for (const s of [-1, 1]) { L.sbox(cu + s * 0.6 - 0.36, cu + s * 0.6 + 0.36, 0.2, 0.45, dd - 0.36, dd + 0.36, [0.5, 0.3, 0.22]); L.box(cu + s * 0.6 - 0.36, cu + s * 0.6 + 0.36, 0.45, 1.05, dd + 0.28, dd + 0.36, [0.5, 0.3, 0.22]); }
+        for (const s of [-1, 1]) { L.b.hide(() => { L.sbox(cu + s * 0.6 - 0.36, cu + s * 0.6 + 0.36, 0.2, 0.45, dd - 0.36, dd + 0.36, [0.5, 0.3, 0.22]); L.box(cu + s * 0.6 - 0.36, cu + s * 0.6 + 0.36, 0.45, 1.05, dd + 0.28, dd + 0.36, [0.5, 0.3, 0.22]); }); L.prop('ArmChair_01', cu + s * 0.6, dd, 0, L.turn(180 - s * 14), 0, 1.02); }
         L.cyl(cu, dd + 0.2, 0, 1.55, 0.02, 0.02, C.steel, 5);
         L.cyl(cu, dd + 0.2, 1.4, 1.6, 0.08, 0.18, [0.9, 0.8, 0.6], 8, 1);
         L.lamp(cu, dd + 0.2, 1.4, [1, 0.8, 0.55], 0.35, 1.8, 'main');
@@ -1400,11 +1521,12 @@ function dayRoom(b: Builder, L: Local, drng: Rng, du: [number, number], inner: W
       case 'games': {
         // tavolino quadrato con le carte e la tombola di Natale lasciata a metà
         const dd = Math.min(D - 1.5, D / 2 + 0.6);
-        L.sbox(cu - 0.45, cu + 0.45, 0.7, 0.74, dd - 0.45, dd + 0.45, COL.green);
-        L.cyl(cu, dd, 0, 0.7, 0.05, 0.05, C.steel, 6);
+        L.b.hide(() => L.sbox(cu - 0.45, cu + 0.45, 0.7, 0.74, dd - 0.45, dd + 0.45, COL.green));
+        L.prop('wooden_table_02', cu, dd, 0, L.nD(1), 0.92, 0.738, 0.92);
+        L.box(cu - 0.4, cu + 0.4, 0.736, 0.742, dd - 0.4, dd + 0.4, COL.green, { mat: S.fabric });
         L.box(cu - 0.3, cu + 0.1, 0.74, 0.75, dd - 0.2, dd + 0.05, COL.white);
         for (let k = 0; k < 6; k++) L.cyl(cu - 0.2 + (k % 3) * 0.1, dd + 0.15 + Math.floor(k / 3) * 0.08, 0.74, 0.76, 0.02, 0.02, COL.red, 5);
-        for (const [da, db] of [[0, -0.7], [0, 0.7], [-0.7, 0], [0.7, 0]]) L.box(cu + da - 0.2, cu + da + 0.2, 0.44, 0.48, dd + db - 0.2, dd + db + 0.2, C.sofa2);
+        for (const [da, db] of [[0, -0.7], [0, 0.7], [-0.7, 0], [0.7, 0]]) { L.b.hide(() => L.box(cu + da - 0.2, cu + da + 0.2, 0.44, 0.48, dd + db - 0.2, dd + db + 0.2, C.sofa2)); L.prop('dining_chair_02', cu + da, dd + db, 0, db ? L.nD(db > 0 ? -1 : 1) : L.nU(da > 0 ? -1 : 1)); }
         break;
       }
       case 'tree': {
@@ -1457,7 +1579,8 @@ function patientRoom(b: Builder, L: Local, drng: Rng, du: [number, number], vaca
   });
   // la poltrona per chi assiste, vicino alla finestra
   const ca = Math.max(0.5, W - 2.9);
-  chair(far, ca, 0.5, true, [0.55, 0.42, 0.3]);
+  chair(far, ca, 0.55, true, [0.55, 0.42, 0.3], 'modern_arm_chair_01', 0.98);
+  if (!leftExt && D > 3.6) left.prop(at(['hanging_picture_frame_01', 'hanging_picture_frame_02'], r.x0, r.z0), 1.0, 0.02, 1.35);
   if (drng.chance(0.5)) far.cyl(W / 2 + 0.5, 0.2, 0.7, 1.0, 0.12, 0.02, COL.pine, 6);
   if (vacant) {
     far.obj('musicbox', ca, 0.55, 0.5, 0.3);
@@ -1576,19 +1699,42 @@ function dressCorridors(b: Builder, f: FloorId, drng: Rng): void {
     const ax = s.nz !== 0; // lungo x
     const cx = s.x + s.nx * 0.45, czz = s.z + s.nz * 0.45;
     const [hx, hz] = ax ? [1.0, 0.35] : [0.35, 1.0];
-    b.add(box(cx - hx, cx + hx, y + 0.62, y + 0.72, czz - hz, czz + hz, [0.85, 0.87, 0.9], cz, p, { solid: true }));
-    b.add(box(cx - hx + 0.05, cx + hx - 0.05, y + 0.72, y + 0.76, czz - hz + 0.03, czz + hz - 0.03, COL.sheet, cz, p));
+    b.add(box(cx - hx, cx + hx, y + 0.62, y + 0.72, czz - hz, czz + hz, [0.85, 0.87, 0.9], cz, p, { solid: true, mat: S.metal }));
+    b.add(box(cx - hx + 0.05, cx + hx - 0.05, y + 0.715, y + 0.81, czz - hz + 0.03, czz + hz - 0.03, COL.sheet, cz, p, { soft: 0.045 }));
     for (const [sx, sz] of [[-1, -1], [1, -1], [-1, 1], [1, 1]]) b.add(box(cx + sx * (hx - 0.08) - 0.02, cx + sx * (hx - 0.08) + 0.02, y + 0.08, y + 0.62, czz + sz * (hz - 0.06) - 0.02, czz + sz * (hz - 0.06) + 0.02, COL.metal, cz, p));
     b.solid({ x0: cx - hx, x1: cx + hx, y0: y, y1: y + 0.8, z0: czz - hz, z1: czz + hz });
     // un lenzuolo sopra, con una forma sotto che non dovrebbe esserci
-    if (drng.chance(0.35)) b.add(box(cx - hx * 0.7, cx + hx * 0.7, y + 0.76, y + 0.92, czz - hz * 0.6, czz + hz * 0.6, [0.9, 0.9, 0.88], cz, p));
+    if (drng.chance(0.35)) b.add(box(cx - hx * 0.7, cx + hx * 0.7, y + 0.74, y + 1.0, czz - hz * 0.62, czz + hz * 0.62, [0.9, 0.9, 0.88], cz, p, { soft: 0.12, mat: S.fabric }));
   }
   for (let k = 0; k < 2; k++) {
     const s = pickSpot(1.6);
     if (!s) break;
     used.push(s);
-    b.cyl({ x: s.x + s.nx * 0.12, z: s.z + s.nz * 0.12, y0: y + 0.25, y1: y + 0.85, r0: 0.09, r1: 0.09, seg: 8, c: COL.red, zone: cz, p });
+    b.prop({ m: 'korean_fire_extinguisher_01', x: s.x + s.nx * 0.2, y: y + 0.01, z: s.z + s.nz * 0.2, nx: s.nx, nz: s.nz, w: 0, h: 0, d: 0, zone: cz, p });
+    b.prop({ m: 'fire_alarm', x: s.x + s.nx * 0.03, y: y + 1.35, z: s.z + s.nz * 0.03, nx: s.nx, nz: s.nz, w: 0, h: 0, d: 0, zone: cz, p });
     b.add(cbox(s.x + s.nx * 0.02, s.z + s.nz * 0.02, y + 1.7, s.nx ? 0.03 : 0.3, s.nz ? 0.03 : 0.3, 0.3, COL.red, cz, p));
+  }
+  // cose lasciate lungo i muri, mai dove intralciano: quadri, sedie, carrelli, cartelli del pavimento bagnato
+  {
+    const near2 = (s: (typeof spots)[number], d: number) => used.every((u) => Math.hypot(u.x - s.x, u.z - s.z) > d);
+    const put = (m: string, s: (typeof spots)[number], off: number, yy = 0, w = 0, h = 0, d = 0) => b.prop({ m, x: s.x + s.nx * off, y: y + yy, z: s.z + s.nz * off, nx: s.nx, nz: s.nz, w, h, d, zone: cz, p });
+    const order = [...spots].sort((a, c) => at01(a.x, a.z, f) - at01(c.x, c.z, f));
+    let n = 0;
+    for (const s of order) {
+      if (n >= 9) break;
+      if (!near2(s, 1.9)) continue;
+      const big = farFromDoors(s) && wide(s);
+      const k = n % 9;
+      if (k === 1 || k === 6) put('hanging_picture_frame_02', s, 0.03, 1.4, 0.75);
+      else if (k === 3 || k === 7) put('hanging_picture_frame_01', s, 0.02, 1.3);
+      else if (k === 0) put('potted_plant_02', s, 0.36, 0, 0, 0.9);
+      else if (!big) continue;
+      else if (k === 2) { put('plastic_monobloc_chair_01', s, 0.36); }
+      else if (k === 4) put('WetFloorSign_01', s, 0.45);
+      else if (k === 5) put('SchoolChair_01', s, 0.38, 0, 0, 0.88);
+      else put('cardboard_box_01', s, 0.3);
+      used.push(s); n++;
+    }
   }
   for (const d of doors) {
     const q = doorPoint(d, -0.03), dx = d.axis === 'x' ? 1 : 0, dz = d.axis === 'z' ? 1 : 0;
@@ -1795,6 +1941,7 @@ function buildReception(b: Builder, r: Room, drng: Rng): void {
   b.lamp({ x: -3, y: 2.6, z: 5, zone: zn, p: PWR_ALWAYS, col: [1, 0.45, 0.35], i: 0.5, r: 5, mode: 'emerg' });
 
   // la postazione del guardiano: bancone alto verso il corridoio, piano di lavoro profondo, due ali laterali
+  const put = (m: string, x: number, z: number, y0: number, nx: number, nz: number, w = 0, h = 0, d = 0) => b.prop({ m, x, y: y + y0, z, nx, nz, w, h, d, zone: zn, p });
   const wood = COL.wood;
   add(-6, 0, 0, 1.1, 5.4, 5.8, wood, { solid: true });
   add(-6.1, 0.1, 1.1, 1.16, 5.3, 5.9, COL.white);
@@ -1824,11 +1971,13 @@ function buildReception(b: Builder, r: Room, drng: Rng): void {
   // telefono, registro, tazza, lampada e un piccolo albero
   add(-1.0, -0.6, 0.78, 0.81, 6.45, 6.85, [0.15, 0.25, 0.45]);
   b.obj('logbook', 20, -0.8, 0.84, 6.65, 0.22, 'lobby', undefined, 'logbook');
-  add(-1.55, -1.25, 0.78, 0.86, 6.5, 6.7, COL.dark);
+  add(-1.55, -1.25, 0.78, 0.86, 6.5, 6.7, COL.dark, { soft: 0.025, mat: S.paint });
+  add(-1.545, -1.48, 0.85, 0.9, 6.49, 6.71, COL.dark, { soft: 0.022, mat: S.paint }); // cornetta
   b.obj('phone', 20, -1.4, 0.88, 6.6, 0.16, 'lobby', '0', 'phone-0');
   b.cyl({ x: -2.1, z: 6.7, y0: 0.78, y1: 0.88, r0: 0.04, r1: 0.04, seg: 8, c: COL.red, zone: zn, p });
-  b.cyl({ x: -5.2, z: 6.95, y0: 0.78, y1: 1.2, r0: 0.02, r1: 0.02, seg: 5, c: COL.dark, zone: zn, p });
-  add(-5.32, -5.08, 1.15, 1.25, 6.85, 7.0, [0.2, 0.3, 0.25]);
+  put('desk_lamp_arm_01', -5.3, 6.95, 0.78, 0.6, 0.8, 0, 0.6);
+  put('binder_notebook', -2.05, 6.4, 0.78, 0, 1, 0.42);
+  put('clipboard', -3.85, 6.5, 0.78, 0.2, 1);
   b.lamp({ x: -5.1, y: 1.1, z: 6.7, zone: zn, p, col: [1, 0.85, 0.6], i: 0.5, r: 1.2, mode: 'main' });
   b.cyl({ x: -0.75, z: 6.95, y0: 0.78, y1: 1.05, r0: 0.13, r1: 0.01, seg: 6, c: COL.pine, zone: zn, p });
   b.add(cbox(-0.75, 6.95, 1.05, 0.04, 0.02, 0.04, COL.gold, zn, p, { emit: 1 }));
@@ -1837,18 +1986,17 @@ function buildReception(b: Builder, r: Room, drng: Rng): void {
   add(-0.385, -0.383, 1.2, 1.24, 6.95, 7.3, [1, 0.7, 0.3], { emit: 1 });
   b.obj('radio', 20, -0.25, 1.26, 7.1, 0.24, 'lobby', undefined, 'radio');
   // la sedia: ci si siede per seguire la notte dal terminale
-  add(-3.3, -2.7, 0.45, 0.5, 7.1, 7.7, COL.dark);
-  add(-3.3, -2.7, 0.5, 1.15, 7.7, 7.78, COL.dark);
-  b.cyl({ x: -3, z: 7.4, y0: 0, y1: 0.45, r0: 0.04, r1: 0.04, seg: 6, c: COL.metal, zone: zn, p });
+  b.hide(() => { add(-3.3, -2.7, 0.45, 0.5, 7.1, 7.7, COL.dark); add(-3.3, -2.7, 0.5, 1.15, 7.7, 7.78, COL.dark); });
+  put('modern_arm_chair_01', -3, 7.45, 0, 0, -1, 0, 1.0);
   b.obj('chair', 20, -3, 0.6, 7.4, 0.4, 'lobby', undefined, 'chair');
   b.h.signs.push({ f: 20, x: -3, y: 0.8, z: 5.38, nx: 0, nz: -1, w: 1.6, h: 0.22, text: { it: 'Accettazione', en: 'Reception' }, style: 'room' });
   // armadio delle chiavi alle spalle, poltroncine, albero, piante
   add(-5, -1, 0, 2.1, 9.5, 9.9, shade(wood, 0.7), { solid: true });
-  for (let k = 0; k < 7; k++) add(-4.8 + k * 0.52, -4.5 + k * 0.52, 0.83, 1.15, 9.25, 9.48, drng.pick([COL.blue, COL.red, COL.green, [0.8, 0.75, 0.6] as RGB]));
+  for (let k = 0; k < 7; k++) add(-4.8 + k * 0.52, -4.5 + k * 0.52, 0.83, 1.15, 9.25, 9.48, drng.pick([COL.blue, COL.red, COL.green, [0.8, 0.75, 0.6] as RGB]), { books: 'x' });
   for (let k = 0; k < 4; k++) {
     const x = 0.4 + k * 0.62, z = 2.4;
-    add(x - 0.26, x + 0.26, 0.42, 0.48, z - 0.24, z + 0.24, COL.blue);
-    add(x - 0.26, x + 0.26, 0.48, 0.92, z + 0.2, z + 0.26, COL.blue);
+    b.hide(() => { add(x - 0.26, x + 0.26, 0.42, 0.48, z - 0.24, z + 0.24, COL.blue); add(x - 0.26, x + 0.26, 0.48, 0.92, z + 0.2, z + 0.26, COL.blue); });
+    put('SchoolChair_01', x, z, 0, 0, -1, 0, 0.9);
   }
   b.solid({ x0: 0.1, x1: 2.6, y0: 0, y1: 0.9, z0: 2.1, z1: 2.7 });
   b.h.trees.push({ f: 20, x: -7.6, z: 8.4, y: 0, h: 2.9, zone: zn });
@@ -1858,8 +2006,10 @@ function buildReception(b: Builder, r: Room, drng: Rng): void {
     const a = (k / 5) * Math.PI * 2 + 0.4;
     b.add(cbox(-7.6 + Math.cos(a) * 0.95, 8.4 + Math.sin(a) * 0.95, 0, 0.3, 0.3, 0.25, drng.pick([COL.red, COL.gold, COL.blue, COL.green]), zn, p));
   }
-  b.cyl({ x: 2.4, z: 9.3, y0: 0, y1: 0.5, r0: 0.25, r1: 0.3, seg: 8, c: COL.woodDark, zone: zn, p });
-  b.cyl({ x: 2.4, z: 9.3, y0: 0.5, y1: 1.6, r0: 0.45, r1: 0.1, seg: 7, c: COL.green, zone: zn, p });
+  put('potted_plant_01', 2.4, 9.3, 0, 0, -1, 0, 1.5);
+  put('potted_plant_02', -8.4, 3.0, 0, 1, 0, 0, 0.95);
+  put('WetFloorSign_01', 1.2, 6.6, 0, -0.6, -0.8);
+  put('metal_trash_can', 2.45, 6.1, 0, -1, 0, 1.0, 0.55, 0.36);
   add(1.6, 2.4, 0, 1.85, 4.5, 5.2, [0.6, 0.12, 0.12], { solid: true });
   add(1.58, 1.6, 0.7, 1.7, 4.6, 5.1, [0.9, 0.85, 0.7], { emit: 1 });
   b.obj('vending', 20, 1.45, 1.2, 4.85, 0.45, 'lobby', undefined, 'vending');

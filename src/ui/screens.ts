@@ -425,8 +425,7 @@ export class Screens {
     panel.appendChild(row('settings.language', this.setLang.el, idLang));
 
     panel.appendChild(i18n(el('h3', 'tds-h3'), 'settings.graphics'));
-    // Si regolano solo lingua e luminosità: il resto della grafica è sempre al massimo (scelta di Ivan).
-    // I controlli sotto restano costruiti ma non vengono mostrati.
+    // Si regolano lingua, luminosità e qualità. Gli altri controlli restano costruiti ma non vengono mostrati.
 
     const idB = this.uid('bright');
     this.sBrightness = slider(LIMITS.brightness, idB, (v) => v.toFixed(2), (v) => change({ brightness: v }));
@@ -445,6 +444,7 @@ export class Screens {
         this.host.changeSettings({ lang: s.lang, gfx: applyQualityPreset(s.gfx, q) });
       },
     );
+    panel.appendChild(row('settings.quality', this.setQuality.el, idQ, 'settings.qualityHint'));
 
     const idS = this.uid('scale');
     this.sScale = slider(LIMITS.renderScale, idS, (v) => `${Math.round(v * 100)}%`, (v) => change({ renderScale: v }));

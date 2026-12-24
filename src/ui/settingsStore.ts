@@ -35,15 +35,9 @@ export function sanitizeSettings(raw: unknown, fallbackLang: Lang = DEFAULT_SETT
   const o = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const g = o.gfx !== null && typeof o.gfx === 'object' && !Array.isArray(o.gfx) ? (o.gfx as Record<string, unknown>) : {};
   const lang: Lang = o.lang === 'it' || o.lang === 'en' ? o.lang : fallbackLang;
-  // Solo lingua e luminosità sono regolabili: tutto il resto è sempre al massimo, anche se in memoria
-  // c'erano valori salvati da versioni precedenti.
-  return {
-    lang,
-    gfx: {
-      ...d.gfx,
-      brightness: num(g.brightness, LIMITS.brightness.min, LIMITS.brightness.max, d.gfx.brightness),
-    },
-  };
+  // Si regolano lingua, luminosità e qualità. Il resto discende dalla qualità, e il mondo è sempre disegnato per intero.
+  const base: GraphicsSettings = { ...d.gfx, brightness: num(g.brightness, LIMITS.brightness.min, LIMITS.brightness.max, d.gfx.brightness) };
+  return { lang, gfx: g.quality === 'low' || g.quality === 'medium' ? { ...applyQualityPreset(base, g.quality), drawDistance: base.drawDistance } : base };
 }
 
 /** Valori grafici associati a un preset; luminosità e nebbia restano quelle scelte dall'utente. */
