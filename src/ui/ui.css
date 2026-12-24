@@ -308,8 +308,8 @@
 /* menu */
 .tds-menu {
   background:
-    radial-gradient(ellipse at 70% 45%, transparent 0%, rgba(2, 3, 4, 0.5) 100%),
-    linear-gradient(90deg, rgba(3, 4, 5, 0.94) 0%, rgba(3, 4, 5, 0.78) 34%, rgba(3, 4, 5, 0.22) 72%, rgba(3, 4, 5, 0.4) 100%);
+    radial-gradient(ellipse at 70% 45%, transparent 30%, rgba(2, 3, 4, 0.34) 100%),
+    linear-gradient(90deg, rgba(3, 4, 5, 0.86) 0%, rgba(3, 4, 5, 0.6) 34%, rgba(3, 4, 5, 0.04) 70%, rgba(3, 4, 5, 0.1) 100%);
   display: flex; align-items: center;
 }
 .tds-menu-inner { padding: 6vh clamp(24px, 9vw, 150px); max-width: 100%; }

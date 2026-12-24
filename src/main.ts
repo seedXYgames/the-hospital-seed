@@ -5,6 +5,7 @@ import { UniversalCamera } from '@babylonjs/core/Cameras/universalCamera';
 import { Matrix, Vector3 } from '@babylonjs/core/Maths/math.vector';
 import '@babylonjs/core/Rendering/renderingManager';
 import './render/shaders';
+import { Sharpness } from './render/sharpness';
 import { AudioEngine } from './audio/engine';
 import { NeuralTts } from './audio/neuralTts';
 import { Tts } from './audio/tts';
@@ -26,6 +27,9 @@ import { Ui, type Dossier, type MapView, type PhoneView, type TerminalView } fro
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const root = document.getElementById('ui-root') as HTMLElement;
 const engine = new Engine(canvas, true, { preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' }, false);
+const sharpness = new Sharpness();
+const applySharpness = () => engine.setHardwareScalingLevel(1 / sharpness.ratio);
+applySharpness();
 let settings: Settings = loadSettings();
 const audio = new AudioEngine();
 // la voce del narratore: neurale e offline (Piper), con la voce del browser come riserva
@@ -333,7 +337,7 @@ document.addEventListener('pointerlockchange', () => {
   if (wantLock && !ui.isPhoneOpen() && !view.shift.ended && !view.shift.cctv.active) { paused = true; wantLock = false; ui.show('pause'); }
 });
 document.addEventListener('visibilitychange', () => { if (document.hidden && mode === 'game' && !paused && view && !ui.isPhoneOpen()) { paused = true; unlockPointer(); ui.show('pause'); } });
-window.addEventListener('resize', () => engine.resize());
+window.addEventListener('resize', () => { applySharpness(); engine.resize(); });
 
 // ---------------------------------------------------------------- ciclo
 
@@ -489,7 +493,7 @@ function menuFrame(v: View, dt: number): void {
 let last = performance.now();
 engine.runRenderLoop(() => {
   const now = performance.now();
-  const dt = Math.min(0.1, (now - last) / 1000);
+  const dt = Math.min(0.1, (now - last) / 1000), prev = last;
   last = now;
   frame++;
   if (!view || mode === 'boot') return;
@@ -497,6 +501,7 @@ engine.runRenderLoop(() => {
   if (mode === 'menu') menuFrame(view, dt);
   else if (mode === 'game') gameFrame(view, dt);
   view.scene.render();
+  if (sharpness.frame((now - prev) / 1000)) applySharpness();
 });
 
 function exposeDev(): void {

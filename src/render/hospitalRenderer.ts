@@ -17,11 +17,11 @@ import type { Scene } from '@babylonjs/core/scene';
 import type { Lang } from '../core/contracts';
 import { Rng } from '../core/rng';
 import type { Shift } from '../game/shift';
-import { COL, MAX_PW, PWR_ALWAYS, PWR_MAIN, box, cbox, powerOfFloor, shade, type Box, type PowerIdx, type RGB } from '../world/geom';
+import { COL, MAX_PW, PWR_ALWAYS, PWR_MAIN, box, cbox, powerOfFloor, shade, type Box, type Lamp, type PowerIdx, type RGB } from '../world/geom';
 import { BX0, CEIL, ELEV, FLOORS, H, doorPoint, floorY, type Cam, type Obj, type Sign } from '../world/hospital';
-import { Baker, addBox, addCyl, bakeAt, emptyArrays, type MeshArrays } from './bake';
+import { Baker, addBox, addRound, isFloor, addCyl, bakeAt, emptyArrays, type MeshArrays } from './bake';
 import { HAIR, personBoxes } from './people';
-import { MAX_DYN } from './shaders';
+import { MAX_DYN, MAX_REF } from './shaders';
 
 export const LAYER_BASE = 0x1, LAYER_LIVE = 0x2, LAYER_CCTV = 0x4;
 export const MASK_MAIN = LAYER_BASE | LAYER_LIVE, MASK_CCTV = LAYER_BASE | LAYER_CCTV;
@@ -50,6 +50,7 @@ export class HospitalRenderer {
   private readonly hand: TransformNode;
   private readonly handItems: Record<string, Mesh> = {};
   private readonly bulbs: Bulb[] = [];
+  private readonly ceilingLamps: { l: Lamp; box: [number, number, number, number] }[] = [];
   private readonly signMats = new Map<number, ShaderMaterial>();
   private readonly signTex: CanvasTex;
   private readonly signs: Sign[];
@@ -73,10 +74,17 @@ export class HospitalRenderer {
   constructor(private readonly scene: Scene, private readonly shift: Shift, private readonly mainCam: Camera, private lang: Lang) {
     const h = shift.h;
     scene.clearColor = new Color4(0.035, 0.045, 0.08, 1);
-    this.baker = new Baker(h.lamps);
+    this.baker = new Baker(h.lamps, h.boxes);
+    // plafoniere: ognuna si specchia solo sul pavimento del proprio ambiente
+    const floors = h.boxes.filter(isFloor);
+    for (const l of h.lamps) {
+      if (l.mode !== 'main' || l.i < 0.5 || l.zone === 'out') continue;
+      const fl = floors.find((b) => b.zone === l.zone && l.x > b.x0 && l.x < b.x1 && l.z > b.z0 && l.z < b.z1 && l.y > b.y1 && l.y - b.y1 < 3.2);
+      if (fl && l.y - fl.y1 > 2.4) this.ceilingLamps.push({ l, box: [fl.x0, fl.x1, fl.z0, fl.z1] });
+    }
     this.mat = new ShaderMaterial('ths', scene, { vertex: 'ths', fragment: 'ths' }, {
-      attributes: ['position', 'normal', 'color', 'bakeOn', 'bakeOff', 'pidx'],
-      uniforms: ['world', 'viewProjection', 'power', 'camPos', 'spotPos', 'spotDir', 'dlPos', 'dlCol', 'fogColor', 'fogDensity', 'exposure', 'irLight', 'time'],
+      attributes: ['position', 'normal', 'color', 'bakeOn', 'bakeOff', 'pidx', 'matId'],
+      uniforms: ['world', 'viewProjection', 'power', 'camPos', 'spotPos', 'spotDir', 'dlPos', 'dlCol', 'refPos', 'refCol', 'refBox', 'fogColor', 'fogDensity', 'exposure', 'irLight', 'time'],
     });
     this.mat.backFaceCulling = false;
     mainCam.layerMask = MASK_MAIN;
@@ -212,10 +220,11 @@ export class HospitalRenderer {
         // il letto è lungo +u: la sagoma distesa ha la testa verso +x locale
         n.rotation.y = pt.yaw - Math.PI / 2;
         const m = emptyArrays();
-        for (const b of personBoxes(pose, body, hair, powerOfFloor(pt.f))) addBox(m, b, null, pose === 'walk' || pose === 'floor' ? walkLit : lit);
+        for (const b of personBoxes(pose, body, hair, powerOfFloor(pt.f))) addRound(m, b, pose === 'walk' || pose === 'floor' ? walkLit : lit);
         const mesh = this.toMesh(`ptm-${pt.id}-${pose}`, m);
         mesh.parent = n;
         meshes.push(mesh);
+        if (pose === 'walk' || pose === 'floor') { const sh = this.softShadow(pose === 'floor' ? 0.95 : 0.42, 0.42); sh.parent = n; meshes.push(sh); }
         if (pose === 'walk' || pose === 'floor') n.setEnabled(false);
         return n;
       };
@@ -227,7 +236,7 @@ export class HospitalRenderer {
       const n = new TransformNode(`nurse-${s.id}`, scene);
       n.position.set(s.x, floorY(s.f), s.z); n.rotation.y = s.yaw;
       const m = emptyArrays();
-      for (const b of personBoxes('sit', COL.scrubs, s.first.length % 2 ? [0.3, 0.2, 0.12] : [0.12, 0.1, 0.08], powerOfFloor(s.f), [0.8, 0.62, 0.5])) addBox(m, b, null, lit);
+      for (const b of personBoxes('sit', COL.scrubs, s.first.length % 2 ? [0.3, 0.2, 0.12] : [0.12, 0.1, 0.08], powerOfFloor(s.f), [0.8, 0.62, 0.5])) addRound(m, b, lit);
       addBox(m, box(-0.25, 0.25, 0, 0.45, -0.25, 0.25, COL.dark, 'x', powerOfFloor(s.f)), null, lit);
       this.toMesh(`nm-${s.id}`, m).parent = n;
     }
@@ -235,13 +244,14 @@ export class HospitalRenderer {
     if (h.santa) {
       this.santaNode = new TransformNode('santa', scene);
       const sm = emptyArrays();
-      for (const b of personBoxes('santa', COL.red, COL.white, PWR_ALWAYS)) addBox(sm, b, null, { on: [0.62, 0.6, 0.58], off: [0.3, 0.28, 0.28] });
+      for (const b of personBoxes('santa', COL.red, COL.white, PWR_ALWAYS)) addRound(sm, b, { on: [0.62, 0.6, 0.58], off: [0.3, 0.28, 0.28] });
       this.toMesh('santa-m', sm).parent = this.santaNode;
+      this.softShadow(0.5, 0.45).parent = this.santaNode;
     }
     // il guardiano, visto solo dalle telecamere
     this.avatar = new TransformNode('avatar', scene);
     const am = emptyArrays();
-    for (const b of personBoxes('stand', [0.14, 0.18, 0.3], [0.08, 0.09, 0.14], PWR_ALWAYS)) addBox(am, b, null, { on: [0.5, 0.5, 0.5], off: [0.22, 0.22, 0.24] });
+    for (const b of personBoxes('stand', [0.14, 0.18, 0.3], [0.08, 0.09, 0.14], PWR_ALWAYS)) addRound(am, b, { on: [0.5, 0.5, 0.5], off: [0.22, 0.22, 0.24] });
     const avMesh = this.toMesh('avatar-m', am);
     avMesh.parent = this.avatar; avMesh.layerMask = LAYER_CCTV;
 
@@ -266,7 +276,7 @@ export class HospitalRenderer {
     for (let k = 0; k < 4; k++) {
       const node = new TransformNode(`fig-${k}`, scene);
       const fm = emptyArrays();
-      for (const b of personBoxes('stand', [0.02, 0.02, 0.025], [0.01, 0.01, 0.01], PWR_ALWAYS, [0.03, 0.03, 0.035])) addBox(fm, { ...b, y0: b.y0 * 1.1, y1: b.y1 * 1.1 }, null, FIXED_DIM);
+      for (const b of personBoxes('stand', [0.02, 0.02, 0.025], [0.01, 0.01, 0.01], PWR_ALWAYS, [0.03, 0.03, 0.035])) addRound(fm, { ...b, y0: b.y0 * 1.1, y1: b.y1 * 1.1 }, FIXED_DIM);
       const mesh = new Mesh(`figm-${k}`, scene);
       const vd = new VertexData(); vd.positions = fm.pos; vd.normals = fm.nrm; vd.indices = fm.idx; vd.applyToMesh(mesh, false);
       mesh.material = dark; mesh.isPickable = false; mesh.parent = node;
@@ -316,9 +326,26 @@ export class HospitalRenderer {
     mesh.setVerticesData('bakeOn', m.on, false, 3);
     mesh.setVerticesData('bakeOff', m.off, false, 3);
     mesh.setVerticesData('pidx', m.pidx, false, 1);
+    mesh.setVerticesData('matId', m.mat, false, 1);
     mesh.material = this.mat;
     mesh.isPickable = false;
     mesh.hasVertexAlpha = false;
+    return mesh;
+  }
+
+  /** Ombra morbida ai piedi di una figura che si sposta (la luce precalcolata non può averla). */
+  private softShadow(rx: number, rz: number): Mesh {
+    const N = 20, pos = [0, 0.012, 0], col = [0, 0, 0, 0.55], idx: number[] = [];
+    for (let i = 0; i < N; i++) {
+      const a = (i / N) * Math.PI * 2;
+      pos.push(Math.cos(a) * rx, 0.012, Math.sin(a) * rz); col.push(0, 0, 0, 0);
+      idx.push(0, i + 1, ((i + 1) % N) + 1);
+    }
+    const mesh = new Mesh('soft-shadow', this.scene);
+    const vd = new VertexData(); vd.positions = pos; vd.colors = col; vd.indices = idx; vd.applyToMesh(mesh, false);
+    const mat = new StandardMaterial('soft-shadow', this.scene);
+    mat.disableLighting = true; mat.emissiveColor = Color3.Black(); mat.diffuseColor = Color3.Black(); mat.specularColor = Color3.Black(); mat.backFaceCulling = false;
+    mesh.material = mat; mesh.hasVertexAlpha = true; mesh.isPickable = false;
     return mesh;
   }
 
@@ -717,6 +744,15 @@ export class HospitalRenderer {
     });
     this.mat.setArray4('dlPos', Array.from(this.dyn));
     this.mat.setArray4('dlCol', Array.from(this.dynC));
+    // riflessi: le plafoniere più vicine allo sguardo, con la corrente che hanno adesso
+    const rp = new Array<number>(MAX_REF * 4).fill(0), rc = rp.slice(), rb = rp.slice();
+    this.ceilingLamps.map((c) => ({ c, d: Math.hypot(c.l.x - vp.x, (c.l.y - vp.y) * 3, c.l.z - vp.z) })).sort((a, b) => a.d - b.d).slice(0, MAX_REF).forEach(({ c, d }, k) => {
+      const e = k * 4, on = Math.max(0, pw[c.l.p] ?? 0) * Math.max(0, 1 - d / 24);
+      rp[e] = c.l.x; rb[e] = c.box[0]; rp[e + 1] = c.l.y; rp[e + 2] = c.l.z; rp[e + 3] = on;
+      rb[e + 1] = c.box[1]; rb[e + 2] = c.box[2]; rb[e + 3] = c.box[3];
+      rc[e] = c.l.col[0]; rc[e + 1] = c.l.col[1]; rc[e + 2] = c.l.col[2];
+    });
+    this.mat.setArray4('refPos', rp); this.mat.setArray4('refCol', rc); this.mat.setArray4('refBox', rb);
     // torcia
     if (s.torch && !cctv) {
       this.mat.setVector4('spotPos', new Vector4(eye.x + look.x * 0.2, eye.y - 0.15, eye.z + look.z * 0.2, 2.2 * s.torchPower()));
@@ -727,7 +763,7 @@ export class HospitalRenderer {
     this.mat.setVector3('camPos', vp);
     this.mat.setVector3('fogColor', new Vector3(0.035, 0.045, 0.08));
     this.mat.setFloat('fogDensity', 0.0035 + prec * 0.005);
-    this.mat.setFloat('exposure', 1.15 * gfxBrightness);
+    this.mat.setFloat('exposure', 1.42 * gfxBrightness);
     // precipitazioni
     const rain = s.weather.kind === 'rain', sleet = s.weather.kind === 'sleet';
     const right = viewCam.getDirection(Vector3.Right()), up = viewCam.getDirection(Vector3.Up());
