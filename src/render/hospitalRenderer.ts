@@ -23,6 +23,7 @@ import { Baker, addBox, addDisc, addRound, addSoft, bookRow, isFloor, addCyl, ba
 import { Furniture } from './furniture';
 import { realAssets } from './realAssets';
 import { FilmLook } from './film';
+import { glows } from './glow';
 import type { GraphicsSettings } from '../core/contracts';
 import { HAIR, personBoxes } from './people';
 import { MAX_DYN, MAX_REF } from './shaders';
@@ -420,7 +421,7 @@ export class HospitalRenderer {
     const m = new StandardMaterial(name, this.scene);
     m.disableLighting = true; m.emissiveColor = c.clone(); m.diffuseColor = Color3.Black(); m.specularColor = Color3.Black(); m.backFaceCulling = false;
     (m as unknown as { base: Color3 }).base = c.clone();
-    return m;
+    return glows(m, 0.8);
   }
 
   /** Piano rettangolare con UV, rivolto verso (nx, nz). */

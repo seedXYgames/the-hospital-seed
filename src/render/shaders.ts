@@ -172,6 +172,7 @@ float seam(vec2 p, vec2 size, float w) {
   return max(k.x, k.y);
 }
 struct Px { vec3 c; vec3 n; };
+float lS = 0.6; // quanto quel punto è liscio e pulito: fughe, crepe e graffi non rimandano la luce
 // una superficie fotografica: due letture sfalsate, mescolate a chiazze, così la ripetizione non si riconosce
 Px layer(float l, vec2 uv, vec2 gx, vec2 gy, bool turn) {
   vec2 u2 = turn ? vec2(-uv.y, uv.x) * 0.83 + 0.37 : uv + vec2(0.41, 0.23);
@@ -249,7 +250,12 @@ vec3 surface(vec3 c, inout vec3 n, out float rough, out float mirror) {
     c *= 0.94 + 0.1 * vn(uv * 2.3);
   }
   vec3 dn = (T * t.n.x + B * t.n.y) * bump;
-  n = normalize(n - mat3(world) * dn * (m == 1 ? 0.25 : 0.8));
+  n = normalize(n + mat3(world) * dn * (m == 1 ? 0.25 : 0.8));
+  // dove la mappa si piega c'è una fessura: lì entra meno luce e il lucido si spegne. Da lontano la mappa si appiana e l'effetto sfuma da solo
+  float nz = sqrt(max(0.0, 1.0 - dot(t.n.xy, t.n.xy)));
+  c *= mix(1.0, mix(0.72, 1.0, smoothstep(0.7, 0.96, nz)), min(bump, 1.0));
+  lS = mix(0.6, smoothstep(0.86, 0.995, nz), min(bump * 2.0, 1.0));
+  rough = clamp(rough * mix(1.25, 0.8, lS), 0.05, 1.0);
   return c;
 }
 void main() {
@@ -271,15 +277,16 @@ void main() {
     float up = abs(ng.y) > 0.6 ? 1.0 + (abs(n.y) - 1.0) * 1.4 + (n.x - ng.x + n.z - ng.z) * 0.35 : 1.0 + (n.y - ng.y) * 0.9;
     vec3 light = vBake * clamp(up, 0.35, 1.5), spec = vec3(0.0);
     lights(n, ng, rough, light, spec);
-    col = albedo * light + spec * 1.6;
+    col = albedo * light + spec * mix(0.6, 2.3, lS * lS);
     if (mirror > 0.0) {
-      col += lampMirror(n, rough, vBake) * mirror;
+      col += lampMirror(n, rough, vBake) * mirror * mix(0.55, 1.1, lS);
       // l'ambiente riflesso di taglio: i pavimenti lucidi prendono la luce del fondo
       float f = pow(1.0 - max(dot(normalize(camPos - vPos), n), 0.0), 4.0);
       col = mix(col, vBake * 0.62, f * 0.45 * mirror * (1.0 - rough));
     }
   }
-  gl_FragColor = vec4(finish(col, glow), 1.0);
+  // alfa oltre 1 = quanto brilla quel punto: il bagliore nasce solo da qui
+  gl_FragColor = vec4(finish(col, glow), 1.0 + glow * 0.24);
 }`;
 
 // ---- arredi fotografici: istanze con la loro luce (media e direzione prevalente, con e senza corrente)
@@ -334,21 +341,23 @@ void main() {
   vec3 ng = normalize(vN), v = normalize(camPos - vPos);
   if (matInfo.w > 0.5 && dot(ng, v) < 0.0) ng = -ng;
   vec3 q = texture2D(normalTex, vUv).rgb;
-  // base tangente dalle derivate: i modelli non portano le tangenti
+  // base tangente dalle derivate: i modelli non portano le tangenti. La scena è mancina: il segno rimette il rilievo dritto
   vec3 dp1 = dFdx(vPos), dp2 = dFdy(vPos);
   vec2 d1 = dFdx(vUv), d2 = dFdy(vUv);
   vec3 p2 = cross(dp2, ng), p1 = cross(ng, dp1);
   vec3 T = p2 * d1.x + p1 * d2.x, B = p2 * d1.y + p1 * d2.y;
-  float inv = 1.0 / sqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
+  float inv = (dot(cross(dp1, dp2), ng) < 0.0 ? -1.0 : 1.0) / sqrt(max(max(dot(T, T), dot(B, B)), 1e-12));
   vec2 xy = q.rg * 2.0 - 1.0;
-  vec3 n = normalize(ng * sqrt(max(0.05, 1.0 - dot(xy, xy))) + (T * xy.x + B * xy.y) * inv);
-  float rough = clamp(q.b, 0.08, 1.0);
-  vec3 albedo = t.rgb * matInfo.rgb * lift * vTint;
+  float nz = sqrt(max(0.0, 1.0 - dot(xy, xy)));
+  vec3 n = normalize(ng * max(nz, 0.22) + (T * xy.x + B * xy.y) * inv);
+  // parti lisce lucide, fughe e crepe opache e più scure
+  float lS = smoothstep(0.86, 0.995, nz), rough = clamp(q.b * mix(1.25, 0.8, lS), 0.08, 1.0);
+  vec3 albedo = t.rgb * matInfo.rgb * lift * vTint * mix(0.72, 1.0, smoothstep(0.7, 0.96, nz));
   float shade = max(0.0, 1.0 + dot(n, vDir)) * (0.62 + 0.38 * smoothstep(-0.02, 0.4, vLow + max(n.y, 0.0) * 0.3));
   vec3 light = vBake * shade, spec = vec3(0.0);
   lights(n, ng, rough, light, spec);
-  vec3 col = albedo * light + spec * 1.6;
-  col += lampMirror(n, rough, vBake) * 0.8;
+  vec3 col = albedo * light + spec * mix(0.6, 2.3, lS * lS);
+  col += lampMirror(n, rough, vBake) * mix(0.45, 0.9, lS);
   gl_FragColor = vec4(finish(col, 0.0), 1.0);
 }`;
 
@@ -478,7 +487,7 @@ void main() {
   g = mix(g, n * 0.8, noSignal);
   vec2 v = vUv - 0.5;
   g *= 1.0 - dot(v, v) * 1.2;
-  gl_FragColor = vec4(vec3(g * 0.92, g, g * 0.95) * power, 1.0);
+  gl_FragColor = vec4(vec3(g * 0.92, g, g * 0.95) * power, 1.0 + 0.3 * power);
 }`;
 
 // post-elaborazione della videosorveglianza a tutto schermo
@@ -523,16 +532,17 @@ precision highp float;
 varying vec2 vUv;
 uniform sampler2D tex;
 uniform float level;
-void main() { vec4 c = texture2D(tex, vUv); gl_FragColor = vec4(c.rgb * level, 1.0); }`;
+void main() { vec4 c = texture2D(tex, vUv); gl_FragColor = vec4(c.rgb * level, 1.0 + 0.3 * level); }`;
 
 
-// ---- resa finale: bagliore selettivo, curva ACES, ombre fredde e luci calde, vignettatura, grana
+// ---- resa finale, la stessa di Detector Mania: bagliore delle sole luci, curva ACES, ombre fredde e luci calde, vignettatura, grana
 Effect.ShadersStore['thsBrightFragmentShader'] = `
 precision highp float;
 varying vec2 vUV;
 uniform sampler2D textureSampler;
 uniform vec2 uTexel;
-vec3 b(vec2 o){vec3 c=min(texture2D(textureSampler,vUV+o*uTexel).rgb,vec3(4.0));float l=max(c.r,max(c.g,c.b));return c*smoothstep(0.62,1.15,l)/(1.0+0.25*l);}
+// alfa oltre 1 = quanto brilla quel punto: chi è soltanto illuminato non conta
+vec3 b(vec2 o){vec4 c=texture2D(textureSampler,vUV+o*uTexel);return min(max(c.rgb,vec3(0.0)),vec3(2.0))*clamp(c.a-1.0,0.0,2.0);}
 void main(void){gl_FragColor=vec4((b(vec2(-1.0,-1.0))+b(vec2(1.0,-1.0))+b(vec2(-1.0,1.0))+b(vec2(1.0,1.0)))*0.25,1.0);}`;
 Effect.ShadersStore['thsBlurFragmentShader'] = `
 precision highp float;
@@ -549,24 +559,19 @@ precision highp float;
 varying vec2 vUV;
 uniform sampler2D textureSampler; // bagliore
 uniform sampler2D uScene;
-uniform vec4 uCal; // gain, 1/gamma, vignette, grain
-uniform vec2 uTime; // tempo, intensità del bagliore
+uniform vec4 uCal; // luminosità scelta, bagliore, vignettatura, grana
+uniform vec3 uGrade; // esposizione, quanto si aprono le ombre, tempo
 float h21(vec2 p){p=fract(p*vec2(123.34,456.21));p+=dot(p,p+45.32);return fract(p.x*p.y);}
 vec3 aces(vec3 x){return clamp((x*(2.51*x+0.03))/(x*(2.43*x+0.59)+0.14),0.0,1.0);}
 void main(void){
-  vec3 c=max(texture2D(uScene,vUV).rgb,vec3(0.0));
-  c+=texture2D(textureSampler,vUV).rgb*uTime.y;
-  c=pow(c,vec3(uCal.y))*uCal.x;
-  // curva ACES in luce lineare: alte luci che si piegano invece di tagliarsi. Il buio resta leggibile: sotto una soglia vince l'originale
-  vec3 lin=pow(c,vec3(2.2)),t=pow(aces(lin*0.86),vec3(1.0/2.2));
+  vec3 c=max(texture2D(uScene,vUV).rgb,vec3(0.0))+texture2D(textureSampler,vUV).rgb*uCal.y;
+  c*=uCal.x;
+  float lift=1.0-smoothstep(0.0,0.46,dot(c,vec3(0.3,0.59,0.11)));
+  c=pow(aces(pow(c,vec3(2.2))*uGrade.x+c*lift*uGrade.y),vec3(1.0/2.2));
   float l=dot(c,vec3(0.3,0.59,0.11));
-  c=mix(c,t,0.35+0.65*smoothstep(0.02,0.3,l));
-  // resa: ombre fredde, luci calde, colore appena trattenuto
-  l=dot(c,vec3(0.3,0.59,0.11));
-  c=max(mix(vec3(l),c,mix(0.86,1.04,smoothstep(0.03,0.4,l))),vec3(0.0));
-  c*=mix(vec3(0.95,1.0,1.07),vec3(1.03,1.0,0.965),smoothstep(0.05,0.55,l));
+  c=max(mix(vec3(l),c,mix(0.86,0.93,smoothstep(0.03,0.4,l))),vec3(0.0))*mix(vec3(0.96,1.0,1.05),vec3(1.025,1.0,0.97),smoothstep(0.05,0.55,l));
   vec2 q=vUV-0.5;
   c*=1.0-uCal.z*dot(q,q)*1.5;
-  c+=(h21(vUV*917.0+fract(uTime.x)*31.0)-0.5)*uCal.w*(0.35+c);
+  c+=(h21(vUV*917.0+fract(uGrade.z)*31.0)-0.5)*uCal.w*(0.35+c);
   gl_FragColor=vec4(c,1.0);
 }`;

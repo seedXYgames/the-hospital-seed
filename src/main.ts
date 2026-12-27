@@ -17,6 +17,7 @@ import { ACHIEVEMENTS, loadProgress, recordOf, recordShift, saveProgress } from 
 import { EYE, Shift, fmtClock, type Focus } from './game/shift';
 import { ITEM_NAME } from './game/texts';
 import { t } from './i18n/strings';
+import { keepGlow } from './render/glow';
 import { HospitalRenderer } from './render/hospitalRenderer';
 import { ELEV, FLOORS, FLOOR_NAME, FLOOR_SHORT, MAP_KINDS, SPAWN, TERM_SCREEN, roomById } from './world/hospital';
 import { ghostNote } from './game/horror';
@@ -28,6 +29,7 @@ import { Ui, type Dossier, type MapView, type PhoneView, type TerminalView } fro
 const canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
 const root = document.getElementById('ui-root') as HTMLElement;
 const engine = new Engine(canvas, false, { preserveDrawingBuffer: false, stencil: false, powerPreference: 'high-performance' }, false);
+keepGlow(engine);
 const sharpness = new Sharpness();
 const applySharpness = () => engine.setHardwareScalingLevel(1 / (sharpness.ratio * settings.gfx.renderScale));
 let settings: Settings = loadSettings();
