@@ -1,4 +1,4 @@
-import{S as e}from"./index-qP-sm5gh.js";import{s as de,m as ce,d as ve,a as he,l as ue}from"./logDepthDeclaration-DTik3eyZ.js";import{h as pe}from"./helperFunctions-C49baCsk.js";const t="decalFragmentDeclaration",N=`#ifdef DECAL
+import{S as e}from"./index-B-x3se7d.js";import{s as de,m as ce,d as ve,a as he,l as ue}from"./logDepthDeclaration-DAYLD474.js";import{h as pe}from"./helperFunctions-B5Y6OWsn.js";const t="decalFragmentDeclaration",N=`#ifdef DECAL
 uniform vec4 vDecalInfos;
 #endif
 `;e.IncludesShadersStore[t]||(e.IncludesShadersStore[t]=N);const me={name:t,shader:N},o="defaultFragmentDeclaration",M=`uniform vec4 vEyePosition;uniform vec4 vDiffuseColor;uniform vec4 vSpecularColor;uniform vec3 vEmissiveColor;uniform vec3 vAmbientColor;uniform float visibility;

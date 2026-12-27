@@ -1,4 +1,4 @@
-import{S as e}from"./index-qP-sm5gh.js";const o="sceneUboDeclaration",a=`struct Scene {viewProjection : mat4x4<f32>,
+import{S as e}from"./index-B-x3se7d.js";const o="sceneUboDeclaration",a=`struct Scene {viewProjection : mat4x4<f32>,
 #ifdef MULTIVIEW
 viewProjectionR : mat4x4<f32>,
 #endif 
